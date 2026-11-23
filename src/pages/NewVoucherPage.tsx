@@ -253,7 +253,7 @@ export const NewVoucherPage: React.FC = () => {
     }>();
 
     // Sort descending by date so we capture the latest category & department used
-    const sorted = vouchers.toSorted((a, b) => {
+    const sorted = [...vouchers].sort((a, b) => {
       const da = a.payment_date || a.created_at || '';
       const db = b.payment_date || b.created_at || '';
       return db.localeCompare(da);

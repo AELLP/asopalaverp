@@ -20,7 +20,7 @@ export default defineConfig({
     },
   },
   build: {
-    target: 'esnext',
+    target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'],
     minify: 'esbuild',
     cssCodeSplit: true,
     chunkSizeWarningLimit: 600,

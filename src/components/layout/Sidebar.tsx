@@ -19,6 +19,7 @@ import {
   Keyboard,
   Clock,
   Store,  FileSpreadsheet,
+  ArrowLeftRight,
 } from 'lucide-react';
 import {
   AppTableIcon,  AppSidebarExpandIcon,
@@ -162,6 +163,13 @@ export const Sidebar: React.FC = () => {
           label: 'Financial Reports',
           description: 'Tally, Advances & CA Pack',
           icon: FileSpreadsheet,
+          permission: 'can_export_tally',
+        },
+        {
+          id: 'money-trail' as PageId,
+          label: 'Money Trail Forensics',
+          description: 'Sources & uses of every rupee',
+          icon: ArrowLeftRight,
           permission: 'can_export_tally',
         },
         {

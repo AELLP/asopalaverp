@@ -225,6 +225,28 @@ export const GlobalSearchModal: React.FC = () => {
         actionPayload: { page: 'expenses' },
       },
       {
+        id: 'cmd-reports',
+        category: 'vouchers' as const,
+        title: 'Financial Reports',
+        categoryLabel: 'REPORTS & AUDIT',
+        subtitle: 'Daily cash, vouchers register, payroll advances & Tally exports',
+        relevanceScore: 78,
+        actionType: 'navigate' as const,
+        actionPayload: { page: 'reports' as PageId },
+        perm: 'can_export_tally',
+      },
+      {
+        id: 'cmd-money-trail',
+        category: 'vouchers' as const,
+        title: 'Money Trail & Fund Flow Forensics',
+        categoryLabel: 'REPORTS & AUDIT',
+        subtitle: 'Sources & uses of funds, zero-loss reconciliation, every penny tracked',
+        relevanceScore: 77,
+        actionType: 'navigate' as const,
+        actionPayload: { page: 'money-trail' as PageId },
+        perm: 'can_export_tally',
+      },
+      {
         id: 'cmd-staff',
         category: 'staff',
         title: 'Staff Directory',
@@ -328,8 +350,15 @@ export const GlobalSearchModal: React.FC = () => {
   // Group items by category for clear section headers
   const groupedSections = useMemo(() => {
     if (!query.trim()) {
-      const groups = Object.groupBy(defaultCommands, (item) => item.categoryLabel || 'COMMANDS');
-      return Object.entries(groups).map(([title, items]) => ({ title, items: items || [] }));
+      const map = new Map<string, typeof defaultCommands>();
+      defaultCommands.forEach((item) => {
+        const cat = item.categoryLabel || 'COMMANDS';
+        if (!map.has(cat)) {
+          map.set(cat, []);
+        }
+        map.get(cat)!.push(item);
+      });
+      return Array.from(map.entries()).map(([title, items]) => ({ title, items }));
     }
 
     const map = new Map<string, SearchResultItem[]>();

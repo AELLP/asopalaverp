@@ -30,6 +30,9 @@ const StaffAdvancesPage = lazy(() =>
 const ReportsPage = lazy(() =>
   import('@/pages/ReportsPage').then((m) => ({ default: m.ReportsPage }))
 );
+const MoneyTrailPage = lazy(() =>
+  import('@/pages/MoneyTrailPage').then((m) => ({ default: m.MoneyTrailPage }))
+);
 const AuditLogPage = lazy(() =>
   import('@/pages/AuditLogPage').then((m) => ({ default: m.AuditLogPage }))
 );
@@ -113,6 +116,7 @@ const PAGE_PERMISSIONS: Partial<Record<PageId, keyof RolePermissions>> = {
   'treasury': 'can_inject_float',
   'advances': 'can_disburse_advance',
   'reports': 'can_export_tally',
+  'money-trail': 'can_export_tally',
   'staff': 'can_manage_users_roles',
   'settings': 'can_manage_periods',
   'audit': 'can_view_audit_logs',
@@ -447,6 +451,8 @@ export const App: React.FC = () => {
         return <StaffAdvancesPage />;
       case 'reports':
         return <ReportsPage />;
+      case 'money-trail':
+        return <MoneyTrailPage />;
       case 'staff':
         return <StaffDirectoryPage />;
       case 'settings':

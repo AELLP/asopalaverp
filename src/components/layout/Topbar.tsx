@@ -166,6 +166,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
     treasury: 'Cash Drawer & UPI',
     advances: 'Staff Advances (Beta)',
     reports: 'Financial & Audit Reports',
+    'money-trail': 'Money Trail & Fund Flow Forensics',
     staff: 'Staff Directory',
     settings: 'Shop Settings',
     audit: 'Activity History',

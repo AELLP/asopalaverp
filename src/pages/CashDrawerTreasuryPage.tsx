@@ -286,7 +286,7 @@ export const CashDrawerTreasuryPage: React.FC = () => {
     }
 
     // Sort order
-    const sorted = list.toSorted((a, b) => {
+    const sorted = [...list].sort((a, b) => {
       if (sortBy === 'oldest') {
         return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
       }
@@ -421,7 +421,9 @@ export const CashDrawerTreasuryPage: React.FC = () => {
   }, [allLedgerEntries, dateBounds, selectedDayFilter]);
 
   const handleCopyRef = (refText: string) => {
-    navigator.clipboard.writeText(refText);
+    try {
+      navigator.clipboard?.writeText(refText)?.catch(() => {});
+    } catch (_) {}
     setCopiedRef(refText);
     triggerHaptic('light');
     setTimeout(() => setCopiedRef(null), 2000);

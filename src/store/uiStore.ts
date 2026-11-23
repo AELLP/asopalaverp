@@ -9,6 +9,7 @@ export type PageId =
   | 'treasury'
   | 'advances'
   | 'reports'
+  | 'money-trail'
   | 'audit'
   | 'staff'
   | 'settings'
@@ -23,6 +24,7 @@ export const VALID_PAGES: PageId[] = [
   'treasury',
   'advances',
   'reports',
+  'money-trail',
   'audit',
   'staff',
   'settings',
@@ -40,6 +42,7 @@ export const normalizePageId = (p: string | null): PageId => {
   if (clean === 'logs' || clean === 'logbook' || clean === 'security' || clean === 'audit-log') return 'audit';
   if (clean === 'users' || clean === 'directory' || clean === 'employees') return 'staff';
   if (clean === 'report' || clean === 'tally' || clean === 'financials') return 'reports';
+  if (clean === 'money-trail' || clean === 'money_trail' || clean === 'trail' || clean === 'forensics' || clean === 'fund-flow' || clean === 'fundflow' || clean === 'funds') return 'money-trail';
   if (clean === 'settings' || clean === 'showroom-settings' || clean === 'showroom_settings' || clean === 'master-data') return 'settings';
   if (VALID_PAGES.includes(clean as PageId)) return clean as PageId;
   return '404';

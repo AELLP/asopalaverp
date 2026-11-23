@@ -97,7 +97,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
 
     // Stable contiguous grouping: group items together
     // Grouped items sorted by group then label; ungrouped items placed cleanly at the end
-    return mapped.toSorted((a, b) => {
+    return [...mapped].sort((a, b) => {
       if (a.group && !b.group) return -1;
       if (!a.group && b.group) return 1;
       if (a.group && b.group && a.group !== b.group) {

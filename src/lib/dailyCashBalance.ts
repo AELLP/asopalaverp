@@ -167,7 +167,7 @@ export function calculateDailyCashBalances(
 
   if (filteredDays.length > 0) {
     // Chronological order for bounds:
-    const chrono = filteredDays.toSorted((a, b) => a.date.localeCompare(b.date));
+    const chrono = [...filteredDays].sort((a, b) => a.date.localeCompare(b.date));
     periodOpening = chrono[0].opening;
     periodClosing = chrono[chrono.length - 1].closing;
     periodInflows = chrono.reduce((sum, d) => sum + d.inflow, 0);

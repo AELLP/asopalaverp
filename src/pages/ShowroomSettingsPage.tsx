@@ -496,7 +496,9 @@ SET rate_label = EXCLUDED.rate_label,
     is_active = EXCLUDED.is_active,
     display_order = EXCLUDED.display_order;
 `;
-    navigator.clipboard.writeText(sql);
+    try {
+      navigator.clipboard?.writeText(sql)?.catch(() => {});
+    } catch (_) {}
     setCopiedGstSql(true);
     setTimeout(() => setCopiedGstSql(false), 2500);
     toast.success('Setup code copied to clipboard!');

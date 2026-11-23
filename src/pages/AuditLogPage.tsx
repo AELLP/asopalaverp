@@ -145,7 +145,9 @@ export const AuditLogPage: React.FC = () => {
 
   const handleCopy = (text: string, label: string = 'Copied') => {
     triggerHaptic('success');
-    navigator.clipboard.writeText(text);
+    try {
+      navigator.clipboard?.writeText(text)?.catch(() => {});
+    } catch (_) {}
     setCopiedId(text);
     showToast({
       type: 'success',
