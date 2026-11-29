@@ -24,6 +24,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { toast } from '@/components/ui/ToastContainer';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { getParentCategory, getParentDepartment, normalizeCostCenterName } from '@/lib/hierarchyConfig';
+import { matchesSmartSearch } from '@/lib/smartSearch';
 
 import {
   Building2,
@@ -628,127 +629,95 @@ SET rate_label = EXCLUDED.rate_label,
     return str;
   };
 
-  // Filtering data rows
+  // Filtering data rows (A-to-Z universal search across all fields)
   const filteredPeriods = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return periods.filter((p) => {
       if (statusFilter === 'active' && p.is_locked) return false;
       if (statusFilter === 'inactive' && !p.is_locked) return false;
-      if (!q) return true;
-      return (
-        p.period_key.toLowerCase().includes(q) ||
-        (p.lock_reason || '').toLowerCase().includes(q) ||
-        (p.locked_by_name || '').toLowerCase().includes(q)
-      );
+      if (!searchQuery.trim()) return true;
+      return matchesSmartSearch(searchQuery, p, p.is_locked ? 'locked' : 'open');
     });
   }, [periods, searchQuery, statusFilter]);
 
   const filteredBranches = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return branches.filter((b) => {
       if (statusFilter === 'active' && !b.is_active) return false;
       if (statusFilter === 'inactive' && b.is_active) return false;
-      if (!q) return true;
-      return (
-        b.branch_name.toLowerCase().includes(q) ||
-        b.branch_code.toLowerCase().includes(q) ||
-        b.city.toLowerCase().includes(q) ||
-        (b.gstin || '').toLowerCase().includes(q)
-      );
+      if (!searchQuery.trim()) return true;
+      return matchesSmartSearch(searchQuery, b, b.is_active ? 'active' : 'inactive');
     });
   }, [branches, searchQuery, statusFilter]);
 
   const filteredCategories = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return categories.filter((c) => {
       if (statusFilter === 'active' && !c.is_active) return false;
       if (statusFilter === 'inactive' && c.is_active) return false;
-      if (!q) return true;
-      return (
-        c.category_name.toLowerCase().includes(q) ||
-        (c.color_theme || '').toLowerCase().includes(q)
+      if (!searchQuery.trim()) return true;
+      return matchesSmartSearch(
+        searchQuery,
+        c,
+        `${getParentCategory(c.category_name, c.color_theme)} ${c.is_active ? 'active' : 'inactive'}`
       );
     });
   }, [categories, searchQuery, statusFilter]);
 
   const filteredDepartments = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return departments.filter((d) => {
       if (statusFilter === 'active' && !d.is_active) return false;
       if (statusFilter === 'inactive' && d.is_active) return false;
-      if (!q) return true;
-      return (
-        d.department_name.toLowerCase().includes(q) ||
-        d.department_code.toLowerCase().includes(q)
+      if (!searchQuery.trim()) return true;
+      return matchesSmartSearch(
+        searchQuery,
+        d,
+        `${getParentDepartment(d.department_code || d.department_name).name} ${d.is_active ? 'active' : 'inactive'}`
       );
     });
   }, [departments, searchQuery, statusFilter]);
 
   const filteredCouriers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return couriers.filter((cr) => {
       if (statusFilter === 'active' && !cr.is_active) return false;
       if (statusFilter === 'inactive' && cr.is_active) return false;
-      if (!q) return true;
-      return (
-        cr.partner_name.toLowerCase().includes(q) ||
-        cr.partner_code.toLowerCase().includes(q) ||
-        (cr.contact_phone || '').includes(q)
-      );
+      if (!searchQuery.trim()) return true;
+      return matchesSmartSearch(searchQuery, cr, cr.is_active ? 'active' : 'inactive');
     });
   }, [couriers, searchQuery, statusFilter]);
 
   const filteredStaff = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return staffMembers.filter((s) => {
       if (statusFilter === 'active' && !s.is_active) return false;
       if (statusFilter === 'inactive' && s.is_active) return false;
-      if (!q) return true;
-      return (
-        s.first_name.toLowerCase().includes(q) ||
-        (s.last_name || '').toLowerCase().includes(q) ||
-        s.staff_code.toLowerCase().includes(q) ||
-        (s.department_name || '').toLowerCase().includes(q) ||
-        (s.branch_code || '').toLowerCase().includes(q)
+      if (!searchQuery.trim()) return true;
+      return matchesSmartSearch(
+        searchQuery,
+        s,
+        `${s.first_name} ${s.last_name || ''} ${s.is_active ? 'active' : 'inactive'}`
       );
     });
   }, [staffMembers, searchQuery, statusFilter]);
 
   const filteredRoles = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return roles.filter((r) => {
-      if (!q) return true;
-      return (
-        r.role_title.toLowerCase().includes(q) ||
-        r.role_code.toLowerCase().includes(q) ||
-        (r.description || '').toLowerCase().includes(q)
-      );
+      if (!searchQuery.trim()) return true;
+      return matchesSmartSearch(searchQuery, r);
     });
   }, [roles, searchQuery]);
 
   const filteredDenominations = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return denominations.filter((dn) => {
       if (statusFilter === 'active' && !dn.is_active) return false;
       if (statusFilter === 'inactive' && dn.is_active) return false;
-      if (!q) return true;
-      return (
-        dn.display_label.toLowerCase().includes(q) ||
-        dn.denomination_value.toString().includes(q)
-      );
+      if (!searchQuery.trim()) return true;
+      return matchesSmartSearch(searchQuery, dn, dn.is_active ? 'active' : 'inactive');
     });
   }, [denominations, searchQuery, statusFilter]);
 
   const filteredGstRates = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return gstRates.filter((g) => {
       if (statusFilter === 'active' && !g.is_active) return false;
       if (statusFilter === 'inactive' && g.is_active) return false;
-      if (!q) return true;
-      return (
-        g.rate_label.toLowerCase().includes(q) ||
-        g.rate_percent.toString().includes(q)
-      );
+      if (!searchQuery.trim()) return true;
+      return matchesSmartSearch(searchQuery, g, g.is_active ? 'active' : 'inactive');
     });
   }, [gstRates, searchQuery, statusFilter]);
 

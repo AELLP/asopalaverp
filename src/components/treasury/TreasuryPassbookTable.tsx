@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef } from 'react';
 import { format as formatDateFns, subDays, startOfMonth } from 'date-fns';
 import { WalletLedger } from '@/types/database';
 import { formatINR, cn, triggerHaptic, formatDate } from '@/lib/utils';
+import { matchesSmartSearch } from '@/lib/smartSearch';
 import { showToast } from '@/components/ui/ToastContainer';
 import { DateRangePicker } from '@/components/ui/DateRangePicker';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -315,18 +316,23 @@ export const TreasuryPassbookTable: React.FC<TreasuryPassbookTableProps> = ({
     }
 
     if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
       list = list.filter((l) => {
         const vInfo = l.reference_number ? voucherMap.get(l.reference_number) : null;
-        return (
-          (l.remarks && l.remarks.toLowerCase().includes(q)) ||
-          (l.cashier_name && l.cashier_name.toLowerCase().includes(q)) ||
-          (l.authorized_by_name && l.authorized_by_name.toLowerCase().includes(q)) ||
-          (l.reference_number && l.reference_number.toLowerCase().includes(q)) ||
-          (vInfo?.recipient_name && vInfo.recipient_name.toLowerCase().includes(q)) ||
-          (vInfo?.category_name && vInfo.category_name.toLowerCase().includes(q)) ||
-          String(l.credit_amount || l.debit_amount || '').includes(q)
-        );
+        const parsed = parseLedgerNotes(l.remarks);
+        const key = l.id || `${l.created_at}-${l.credit_amount}-${l.debit_amount}`;
+        const bal = entriesWithRunningBalance.get(key);
+        const runningBal = l.wallet_type === 'UPI' ? bal?.runningUpi : bal?.runningCash;
+        const extra = [
+          parsed.title,
+          parsed.chips.join(' '),
+          l.transaction_type.replace(/_/g, ' '),
+          vInfo?.recipient_name || '',
+          vInfo?.category_name || '',
+          vInfo?.payment_method || '',
+          runningBal !== undefined ? formatINR(runningBal) : '',
+          formatDate(l.created_at, 'dd MMM yyyy HH:mm EEE'),
+        ].join(' ');
+        return matchesSmartSearch(searchQuery, l, extra);
       });
     }
 
@@ -440,7 +446,7 @@ export const TreasuryPassbookTable: React.FC<TreasuryPassbookTableProps> = ({
                 setSearchQuery(e.target.value);
                 setCurrentPage(1);
               }}
-              placeholder="Search by bill #, payee, category, remarks, cashier..."
+              placeholder="Search amount, bill #, payee, category, cashier, date..."
               className="w-full h-8 bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#282828] rounded-[6px] pl-8 pr-8 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-[#737373] focus:outline-none focus:border-[#3ecf8e] transition-colors font-sans shadow-2xs"
             />
             {searchQuery && (

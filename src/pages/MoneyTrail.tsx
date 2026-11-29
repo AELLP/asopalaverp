@@ -34,13 +34,8 @@ import { erpService } from '@/lib/erpService';
 import { WalletLedger, StaffAdvance, ExpenseVoucher } from '@/types/database';
 import { calculateDailyCashBalances } from '@/lib/dailyCashBalance';
 import { getParentCategory, getParentDepartment, normalizeCostCenterName } from '@/lib/hierarchyConfig';
-import {
-  formatINR,
-  formatCompactINR,
-  normalizeDateToYMD,
-  triggerHaptic,
-  cn,
-} from '@/lib/utils';
+import { formatINR, formatCompactINR, normalizeDateToYMD, triggerHaptic, cn } from '@/lib/utils';
+import { matchesSmartSearch } from '@/lib/smartSearch';
 import { showToast } from '@/components/ui/ToastContainer';
 import { SmartTable } from '@/components/ui/SmartTable';
 import {
@@ -232,12 +227,13 @@ export const MoneyTrail: React.FC = () => {
       if (channelFilter !== 'ALL' && v.payment_method !== channelFilter) return false;
 
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const num = (v.voucher_number || '').toLowerCase();
-        const payee = (v.recipient_name || '').toLowerCase();
-        const cat = (v.category_name || '').toLowerCase();
-        const remarks = (v.remarks || '').toLowerCase();
-        if (!num.includes(q) && !payee.includes(q) && !cat.includes(q) && !remarks.includes(q)) {
+        const extra = [
+          getParentCategory(v.category_name),
+          normalizeCostCenterName(v.department_name),
+          getParentDepartment(v.department_code || v.department_name).name,
+          formatINR(v.total_amount),
+        ].join(' ');
+        if (!matchesSmartSearch(searchQuery, v, extra)) {
           return false;
         }
       }

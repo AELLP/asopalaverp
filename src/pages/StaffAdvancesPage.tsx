@@ -5,6 +5,7 @@ import { useBranchStore } from '@/store/branchStore';
 import { erpService } from '@/lib/erpService';
 import { StaffAdvance } from '@/types/database';
 import { formatINR, formatDate, cn, triggerHaptic } from '@/lib/utils';
+import { matchesSmartSearch } from '@/lib/smartSearch';
 import { useScrollLock } from '@/hooks/useScrollLock';
 import { differenceInDays, format } from 'date-fns';
 import { SegmentedControl } from '@/components/ui';
@@ -365,11 +366,12 @@ export const StaffAdvancesPage: React.FC = () => {
   const filteredAdvances = useMemo(() => {
     let result = advances.filter((a) => {
       const matchSearch =
-        !search ||
-        a.receipt_number.toLowerCase().includes(search.toLowerCase()) ||
-        a.staff_name.toLowerCase().includes(search.toLowerCase()) ||
-        a.staff_code.toLowerCase().includes(search.toLowerCase()) ||
-        a.purpose.toLowerCase().includes(search.toLowerCase());
+        !search.trim() ||
+        matchesSmartSearch(
+          search,
+          a,
+          `${formatDate(a.advance_date)} ${formatINR(a.advance_amount)} ${formatINR(a.unsettled_balance)}`
+        );
 
       if (!matchSearch) return false;
 

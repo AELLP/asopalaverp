@@ -72,10 +72,22 @@ export const GlobalSearchModal: React.FC = () => {
     if (!isSearchOpen) return;
 
     let isCurrent = true;
-    setIsLoading(true);
+    const trimmed = query.trim();
 
+    if (!trimmed) {
+      // Warm index in background while showing default quick commands
+      setResults([]);
+      setSelectedIndex(0);
+      setIsLoading(false);
+      searchEngine.preloadIndex().catch(() => {});
+      return () => {
+        isCurrent = false;
+      };
+    }
+
+    setIsLoading(true);
     searchEngine
-      .search(query, {
+      .search(trimmed, {
         category: selectedCategory,
         branchId: selectedBranchId,
       })

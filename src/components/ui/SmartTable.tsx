@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { cn, formatINR, triggerHaptic } from '@/lib/utils';
 import { showToast } from '@/components/ui/ToastContainer';
+import { matchesSmartSearch } from '@/lib/smartSearch';
 
 export interface SmartColumn<T> {
   key: string;
@@ -120,12 +121,14 @@ export function SmartTable<T>({
           if (opt && !opt.predicate(row)) return false;
         }
       }
-      // Search query
+      // A-to-Z universal search across row fields, formatted amounts, dates, and column values
       if (q) {
-        const text = searchText
-          ? searchText(row).toLowerCase()
-          : JSON.stringify(row).toLowerCase();
-        if (!text.includes(q)) return false;
+        const colValues = columns
+          .map((c) => (c.exportValue ? String(c.exportValue(row) ?? '') : ''))
+          .filter(Boolean)
+          .join(' ');
+        const extra = [searchText ? searchText(row) : '', colValues].filter(Boolean).join(' ');
+        if (!matchesSmartSearch(query, row, extra)) return false;
       }
       return true;
     });

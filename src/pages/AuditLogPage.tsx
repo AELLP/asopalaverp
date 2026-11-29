@@ -9,6 +9,7 @@ import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { showToast } from '@/components/ui/ToastContainer';
 import { formatINR, cn, triggerHaptic, formatDate } from '@/lib/utils';
+import { matchesSmartSearch } from '@/lib/smartSearch';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -260,18 +261,14 @@ export const AuditLogPage: React.FC = () => {
       if (datePreset === '7days' && logDate < sevenDaysAgoStr) return false;
       if (datePreset === '30days' && logDate < monthStartStr) return false;
 
-      // 4. Search Query
+      // 4. A-to-Z universal search query
       if (q) {
-        const matchUser = log.user_name?.toLowerCase().includes(q);
-        const matchRole = log.user_role?.toLowerCase().includes(q);
-        const matchAction = log.action_type?.toLowerCase().includes(q);
-        const matchTarget = log.target_identifier?.toLowerCase().includes(q);
-        const matchDesc = log.event_description?.toLowerCase().includes(q);
-        const matchJust = log.justification?.toLowerCase().includes(q);
-        const matchIp = log.ip_address?.toLowerCase().includes(q);
-        const matchAuditNo = log.audit_number?.toLowerCase().includes(q);
-
-        if (!matchUser && !matchRole && !matchAction && !matchTarget && !matchDesc && !matchJust && !matchIp && !matchAuditNo) {
+        const extra = [
+          formatDate(log.created_at, 'dd MMM yyyy HH:mm:ss'),
+          log.action_type?.replace(/_/g, ' ') || '',
+          getRoleBadge(log.user_role).label,
+        ].join(' ');
+        if (!matchesSmartSearch(searchQuery, log, extra)) {
           return false;
         }
       }
@@ -441,7 +438,7 @@ export const AuditLogPage: React.FC = () => {
                   setSearchQuery(e.target.value);
                   setCurrentPage(1);
                 }}
-                placeholder="Search by operator, voucher #, reason, IP, description..."
+                placeholder="Search user, role, voucher #, amount, reason, IP, date..."
                 className="w-full h-9 pl-9 pr-8 rounded-[6px] bg-slate-50 dark:bg-[#141414] border border-slate-200 dark:border-[#282828] text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#3ecf8e] focus:ring-1 focus:ring-[#3ecf8e]/30"
               />
               {searchQuery && (

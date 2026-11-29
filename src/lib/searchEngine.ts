@@ -10,6 +10,8 @@ import {
   Department,
 } from '@/types/database';
 import { formatINR, formatVoucherNumber } from './utils';
+import { getParentCategory, getParentDepartment, normalizeCostCenterName } from './hierarchyConfig';
+import { matchesSmartSearch } from './smartSearch';
 
 export type SearchCategory =
   | 'all'
@@ -79,6 +81,7 @@ export interface SearchIndexSnapshot {
 export class GlobalSearchEngine {
   private cache: SearchIndexSnapshot | null = null;
   private lastFetchTime = 0;
+  private preloadPromise: Promise<SearchIndexSnapshot> | null = null;
   private readonly CACHE_TTL_MS = 10000; // 10s cache
 
   public async preloadIndex(force = false): Promise<SearchIndexSnapshot> {
@@ -87,46 +90,85 @@ export class GlobalSearchEngine {
       return this.cache;
     }
 
-    try {
-      const voucherStore = useVoucherStore.getState();
-      const branchStore = useBranchStore.getState();
-
-      // Ensure data is loaded in stores
-      await Promise.all([
-        voucherStore.fetchMasterData(force),
-        voucherStore.fetchVouchers('ALL', force),
-        branchStore.fetchBranchesAndWallets(force),
-      ]);
-
-      const advances = await erpService.getStaffAdvances().catch(() => [] as StaffAdvance[]);
-
-      const currentVouchers = voucherStore.vouchers['ALL'] || Object.values(voucherStore.vouchers).flat();
-      const masterData = voucherStore.masterData;
-      const branches = branchStore.branches;
-
-      this.cache = {
-        vouchers: currentVouchers,
-        advances,
-        staff: masterData.staff || [],
-        branches: branches || [],
-        categories: masterData.categories || [],
-        departments: masterData.departments || [],
-      };
-      this.lastFetchTime = now;
-      return this.cache;
-    } catch (err) {
-      console.error('Failed to preload search index:', err);
-      return (
-        this.cache || {
-          vouchers: [],
-          advances: [],
-          staff: [],
-          branches: [],
-          categories: [],
-          departments: [],
-        }
-      );
+    if (!force && this.preloadPromise) {
+      return this.preloadPromise;
     }
+
+    const loadTask = (async (): Promise<SearchIndexSnapshot> => {
+      try {
+        const voucherStore = useVoucherStore.getState();
+        const branchStore = useBranchStore.getState();
+
+        // Ensure data is loaded in stores
+        await Promise.all([
+          voucherStore.fetchMasterData(force),
+          voucherStore.fetchVouchers('ALL', force),
+          branchStore.fetchBranchesAndWallets(force),
+        ]);
+
+        const advances = await erpService.getStaffAdvances().catch(() => [] as StaffAdvance[]);
+
+        // Read fresh Zustand snapshots AFTER awaits so newly fetched data is captured cleanly
+        const latestVoucherStore = useVoucherStore.getState();
+        const latestBranchStore = useBranchStore.getState();
+        const rawVouchers =
+          latestVoucherStore.vouchers['ALL'] && latestVoucherStore.vouchers['ALL'].length > 0
+            ? latestVoucherStore.vouchers['ALL']
+            : Object.values(latestVoucherStore.vouchers).flat();
+
+        // Deduplicate every entity set by unique key so React keys never collide
+        const voucherById = new Map<string, ExpenseVoucher>();
+        rawVouchers.forEach((v) => {
+          if (v?.id && !voucherById.has(v.id)) voucherById.set(v.id, v);
+        });
+        const advanceById = new Map<string, StaffAdvance>();
+        (advances || []).forEach((a) => {
+          if (a?.id && !advanceById.has(a.id)) advanceById.set(a.id, a);
+        });
+        const staffByCode = new Map<string, StaffMember>();
+        (latestVoucherStore.masterData.staff || []).forEach((s) => {
+          const k = s?.staff_code || `${s?.first_name}-${s?.last_name}`;
+          if (k && !staffByCode.has(k)) staffByCode.set(k, s);
+        });
+        const catByName = new Map<string, ExpenseCategory>();
+        (latestVoucherStore.masterData.categories || []).forEach((c) => {
+          if (c?.category_name && !catByName.has(c.category_name)) catByName.set(c.category_name, c);
+        });
+        const deptByCode = new Map<string, Department>();
+        (latestVoucherStore.masterData.departments || []).forEach((d) => {
+          const k = d?.department_code || d?.department_name;
+          if (k && !deptByCode.has(k)) deptByCode.set(k, d);
+        });
+
+        this.cache = {
+          vouchers: Array.from(voucherById.values()),
+          advances: Array.from(advanceById.values()),
+          staff: Array.from(staffByCode.values()),
+          branches: latestBranchStore.branches || [],
+          categories: Array.from(catByName.values()),
+          departments: Array.from(deptByCode.values()),
+        };
+        this.lastFetchTime = Date.now();
+        return this.cache;
+      } catch (err) {
+        console.error('Failed to preload search index:', err);
+        return (
+          this.cache || {
+            vouchers: [],
+            advances: [],
+            staff: [],
+            branches: [],
+            categories: [],
+            departments: [],
+          }
+        );
+      } finally {
+        this.preloadPromise = null;
+      }
+    })();
+
+    this.preloadPromise = loadTask;
+    return loadTask;
   }
 
   public invalidateCache(): void {
@@ -198,23 +240,17 @@ export class GlobalSearchEngine {
     let staffCount = 0;
     let masterCount = 0;
 
-    // Helper: fuzzy match score calculator
+    // Helper: multi-term AND match score calculator
     const scoreItem = (searchableStrings: string[], highPriorityStrings: string[]): number => {
       if (terms.length === 0) return 1;
 
+      const allCombined = [...highPriorityStrings, ...searchableStrings].map((s) => s.toLowerCase());
       let score = 0;
       for (const term of terms) {
-        // Exact / prefix match on high-priority terms (e.g. voucher #, payee, receipt #)
         const highMatch = highPriorityStrings.some((s) => s.toLowerCase().includes(term));
-        if (highMatch) {
-          score += 12;
-        }
-
-        // Searchable content match
-        const contentMatch = searchableStrings.some((s) => s.toLowerCase().includes(term));
-        if (contentMatch) {
-          score += 4;
-        }
+        const contentMatch = allCombined.some((s) => s.includes(term));
+        if (!contentMatch) return 0;
+        score += highMatch ? 12 : 4;
       }
       return score;
     };
@@ -236,19 +272,34 @@ export class GlobalSearchEngine {
       if (options.dateFrom && v.payment_date && v.payment_date < options.dateFrom) continue;
       if (options.dateTo && v.payment_date && v.payment_date > options.dateTo) continue;
 
-      const highPrio = [formatVoucherNumber(v.voucher_number), v.voucher_number || '', v.recipient_name || '', v.bill_number || ''];
+      const highPrio = [
+        formatVoucherNumber(v.voucher_number),
+        v.voucher_number || '',
+        v.recipient_name || '',
+        v.bill_number || '',
+        v.bank_utr_number || '',
+      ];
+      const extraVoucherText = [
+        formatVoucherNumber(v.voucher_number),
+        getParentCategory(v.category_name),
+        normalizeCostCenterName(v.department_name),
+        getParentDepartment(v.department_code || v.department_name).name,
+        formatINR(vAmt),
+      ].join(' ');
       const body = [
         v.category_name || '',
         v.department_name || '',
         v.remarks || '',
         v.created_by_name || '',
+        v.approved_by_name || '',
         v.payment_method || '',
         v.branch_code || '',
-        String(v.total_amount || ''),
+        extraVoucherText,
       ];
 
-      const score = scoreItem(body, highPrio);
-      if (terms.length === 0 || score > 0) {
+      const isUniversalMatch = !processedQuery || matchesSmartSearch(processedQuery, v, extraVoucherText);
+      const score = isUniversalMatch ? Math.max(scoreItem(body, highPrio), 10) : 0;
+      if (terms.length === 0 || isUniversalMatch) {
         counts.vouchers++;
         vouchersCount++;
         vouchersFinancialVolume += vAmt;
@@ -309,8 +360,9 @@ export class GlobalSearchEngine {
         String(adv.unsettled_balance || ''),
       ];
 
-      const score = scoreItem(body, highPrio);
-      if (terms.length === 0 || score > 0) {
+      const isAdvMatch = !processedQuery || matchesSmartSearch(processedQuery, adv, `${formatINR(advAmt)} ${formatINR(adv.unsettled_balance)}`);
+      const score = isAdvMatch ? Math.max(scoreItem(body, highPrio), 8) : 0;
+      if (terms.length === 0 || isAdvMatch) {
         counts.advances++;
         advancesCount++;
         advancesFinancialVolume += advAmt;
@@ -355,8 +407,9 @@ export class GlobalSearchEngine {
       const highPrio = [s.staff_code || '', fullName, s.mobile_number || ''];
       const body = [s.department_name || '', s.designation || '', s.branch_code || ''];
 
-      const score = scoreItem(body, highPrio);
-      if (terms.length === 0 || score > 0) {
+      const isStaffMatch = !processedQuery || matchesSmartSearch(processedQuery, s, fullName);
+      const score = isStaffMatch ? Math.max(scoreItem(body, highPrio), 8) : 0;
+      if (terms.length === 0 || isStaffMatch) {
         counts.staff++;
         staffCount++;
         allResults.push({

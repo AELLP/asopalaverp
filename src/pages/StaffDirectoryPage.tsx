@@ -13,6 +13,7 @@ import { confirmDialog } from '@/store/dialogStore';
 import bcrypt from 'bcryptjs';
 import { logSecurityEvent } from '@/lib/audit';
 import { UserAvatar } from '@/components/ui/UserAvatar';
+import { matchesSmartSearch } from '@/lib/smartSearch';
 import {
   UserPlus,
   FileSpreadsheet,
@@ -766,14 +767,11 @@ export const StaffDirectoryPage: React.FC = () => {
     let list = usersList.filter((u) => {
       if (statusFilter === 'active' && u.is_active === false) return false;
       if (statusFilter === 'inactive' && u.is_active !== false) return false;
-      if (!search) return true;
-      const q = search.toLowerCase();
-      return (
-        u.username.toLowerCase().includes(q) ||
-        u.first_name.toLowerCase().includes(q) ||
-        u.last_name.toLowerCase().includes(q) ||
-        (u.email && u.email.toLowerCase().includes(q)) ||
-        u.role_code.toLowerCase().includes(q)
+      if (!search.trim()) return true;
+      return matchesSmartSearch(
+        search,
+        u,
+        `${u.first_name} ${u.last_name} ${getBranchDisplay(u.assigned_branches)} ${u.is_active !== false ? 'active' : 'inactive'}`
       );
     });
 
@@ -800,14 +798,11 @@ export const StaffDirectoryPage: React.FC = () => {
       if (statusFilter === 'inactive' && s.is_active !== false) return false;
       const matchBranch = staffBranchFilter === 'ALL' || s.branch_id === staffBranchFilter;
       if (!matchBranch) return false;
-      if (!search) return true;
-      const q = search.toLowerCase();
-      return (
-        (s.first_name || '').toLowerCase().includes(q) ||
-        (s.last_name || '').toLowerCase().includes(q) ||
-        (s.staff_code || '').toLowerCase().includes(q) ||
-        (s.department_name && s.department_name.toLowerCase().includes(q)) ||
-        (s.mobile_number && s.mobile_number.includes(q))
+      if (!search.trim()) return true;
+      return matchesSmartSearch(
+        search,
+        s,
+        `${s.first_name || ''} ${s.last_name || ''} ${s.is_active !== false ? 'active' : 'inactive'}`
       );
     });
 

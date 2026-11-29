@@ -4,7 +4,8 @@ import { useUIStore } from '@/store/uiStore';
 import { useAuthStore, isPrivilegedAdminRole } from '@/store/authStore';
 import { formatINR, formatDate, formatVoucherNumber, cn, triggerHaptic, normalizeDateToYMD } from '@/lib/utils';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
-import { getParentCategory, getParentDepartment } from '@/lib/hierarchyConfig';
+import { getParentCategory, getParentDepartment, normalizeCostCenterName } from '@/lib/hierarchyConfig';
+import { matchesSmartSearch } from '@/lib/smartSearch';
 import {
   Search,
   Plus,
@@ -462,18 +463,19 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
       result = result.filter((v) => Boolean(v.is_gst_invoice || v.vendor_gstin));
     }
 
-    // Search query
+    // A-to-Z universal search query (amount, category, dept, user, bill #, UTR, GSTIN, date, splits)
     if (search.trim()) {
-      const q = search.toLowerCase();
-      result = result.filter(
-        (v) =>
-          v.voucher_number.toLowerCase().includes(q) ||
-          v.recipient_name?.toLowerCase().includes(q) ||
-          v.category_name?.toLowerCase().includes(q) ||
-          v.department_name?.toLowerCase().includes(q) ||
-          v.remarks?.toLowerCase().includes(q) ||
-          v.branch_code?.toLowerCase().includes(q)
-      );
+      result = result.filter((v) => {
+        const extra = [
+          formatVoucherNumber(v.voucher_number),
+          getParentCategory(v.category_name),
+          normalizeCostCenterName(v.department_name),
+          getParentDepartment(v.department_code || v.department_name).name,
+          formatDate(v.payment_date || v.created_at),
+          formatINR(v.total_amount),
+        ].join(' ');
+        return matchesSmartSearch(search, v, extra);
+      });
     }
 
     // Dropdown filters (supports comma-separated multi-split categories, departments, and parent groups)
@@ -1171,7 +1173,7 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
               aria-label="Search expense vouchers"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search bills (/)..."
+              placeholder="Search amount, category, dept, user, bill # (/)..."
               className="bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#282828] rounded-[6px] pl-8 pr-6 h-8 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#707070] focus:outline-none focus:border-[#3ecf8e] focus:ring-1 focus:ring-[#3ecf8e]/30 w-full transition-all font-sans shadow-2xs"
             />
             {search && (

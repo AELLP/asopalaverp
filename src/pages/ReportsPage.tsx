@@ -12,6 +12,7 @@ import { MetricCard } from '@/components/ui/MetricCard';
 import { DateRangePicker } from '@/components/ui/DateRangePicker';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { formatINR, formatCompactINR, normalizeDateToYMD, cn, triggerHaptic } from '@/lib/utils';
+import { matchesSmartSearch } from '@/lib/smartSearch';
 import { showToast } from '@/components/ui/ToastContainer';
 import {
   getParentCategory,
@@ -282,23 +283,15 @@ export const ReportsPage: React.FC = () => {
         return false;
       }
 
-      // 4. Search query
+      // 4. A-to-Z universal search query (amount, category, dept, user, bill #, UTR, GSTIN, date, splits)
       if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase().trim();
-        const num = (v.voucher_number || '').toLowerCase();
-        const payee = (v.recipient_name || '').toLowerCase();
-        const cat = (v.category_name || '').toLowerCase();
-        const bill = (v.bill_number || '').toLowerCase();
-        const remarks = (v.remarks || '').toLowerCase();
-        const staffCode = (v.requested_by_staff_code || '').toLowerCase();
-        if (
-          !num.includes(query) &&
-          !payee.includes(query) &&
-          !cat.includes(query) &&
-          !bill.includes(query) &&
-          !remarks.includes(query) &&
-          !staffCode.includes(query)
-        ) {
+        const extra = [
+          getParentCategory(v.category_name),
+          normalizeCostCenterName(v.department_name),
+          getParentDepartment(v.department_code || v.department_name).name,
+          formatINR(v.total_amount),
+        ].join(' ');
+        if (!matchesSmartSearch(searchQuery, v, extra)) {
           return false;
         }
       }
@@ -1926,7 +1919,7 @@ ${voucherXmls}
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search vouchers, payees, notes..."
+                placeholder="Search amount, category, dept, user, bill #..."
                 className="w-full h-8 pl-8 pr-2.5 rounded-[6px] text-xs bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#2e2e2e] text-slate-800 dark:text-[#EDEDED] placeholder:text-slate-400 dark:placeholder:text-[#606060] font-sans focus:outline-none focus:border-[#3ecf8e] transition-colors"
               />
             </div>
