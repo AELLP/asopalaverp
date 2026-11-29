@@ -489,6 +489,7 @@ export const ReportsPage: React.FC = () => {
         matchedDepartment: dept,
         matchedCategory: cat,
         matchedDivision: parentDiv.name,
+        matchedPayee: payee,
       });
 
       // 1. Division rollup
@@ -3648,7 +3649,7 @@ ${voucherXmls}
                   title: `Vendor: ${vendor.name}`,
                   subtitle: `All bills paid to ${vendor.name} — ${formatINR(vendor.amount)} across ${vendor.count} bills`,
                   items: costCenterReportData.allAllocationItems.filter(
-                    (it) => it.voucher.recipient_name === vendor.name || it.voucher.recipient_name?.includes(vendor.name)
+                    (it) => it.matchedPayee === vendor.name
                   ),
                 })
               }

@@ -1,5 +1,6 @@
-import React from 'react';
-import { X, Eye, Layers, Printer } from 'lucide-react';
+import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { X, Eye, Layers, Printer, ArrowLeft } from 'lucide-react';
 import { ExpenseVoucher } from '@/types/database';
 import { SmartTable, SmartColumn } from '@/components/ui/SmartTable';
 import { formatINR, formatDate, normalizeDateToYMD, cn } from '@/lib/utils';
@@ -12,6 +13,7 @@ export interface DrilldownVoucherItem {
   matchedDepartment: string;
   matchedCategory: string;
   matchedDivision: string;
+  matchedPayee?: string;
 }
 
 interface CostCenterDrilldownDrawerProps {
@@ -30,6 +32,17 @@ export const CostCenterDrilldownDrawer: React.FC<CostCenterDrilldownDrawerProps>
   items,
 }) => {
   const { openDrawer } = useUIStore();
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -65,7 +78,7 @@ export const CostCenterDrilldownDrawer: React.FC<CostCenterDrilldownDrawerProps>
           <td>${i + 1}</td>
           <td>${esc(normalizeDateToYMD(r.voucher.payment_date || r.voucher.created_at || '') || '')}</td>
           <td><strong>${esc(r.voucher.voucher_number)}</strong></td>
-          <td>${esc(r.voucher.recipient_name)}</td>
+          <td>${esc(r.matchedPayee || r.voucher.recipient_name)}</td>
           <td>${esc(r.matchedDepartment)}</td>
           <td>${esc(r.matchedCategory)}</td>
           <td>${r.voucher.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI'}</td>
@@ -150,11 +163,11 @@ export const CostCenterDrilldownDrawer: React.FC<CostCenterDrilldownDrawerProps>
       key: 'recipient',
       label: 'Payee / Vendor',
       sortable: true,
-      sortValue: (r) => r.voucher.recipient_name || '',
-      exportValue: (r) => r.voucher.recipient_name || '',
+      sortValue: (r) => r.matchedPayee || r.voucher.recipient_name || '',
+      exportValue: (r) => r.matchedPayee || r.voucher.recipient_name || '',
       render: (r) => (
         <span className="font-medium text-slate-800 dark:text-zinc-200">
-          {r.voucher.recipient_name}
+          {r.matchedPayee || r.voucher.recipient_name}
         </span>
       ),
     },
@@ -247,96 +260,114 @@ export const CostCenterDrilldownDrawer: React.FC<CostCenterDrilldownDrawerProps>
     },
   ];
 
-  return (
-    <div className="fixed inset-0 z-[90] flex justify-end">
-      <div
-        onClick={onClose}
-        className="fixed inset-0 bg-black/70 backdrop-blur-xs transition-opacity animate-in fade-in"
-      />
-      <div className="relative w-full max-w-5xl h-full bg-white dark:bg-[#121214] border-l border-slate-200 dark:border-[#26262a] shadow-2xl z-10 flex flex-col overflow-hidden animate-in slide-in-from-right duration-200">
-        {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#242428] bg-slate-50 dark:bg-[#161618] flex items-center justify-between gap-3 shrink-0">
-          <div>
+  const workspaceTarget =
+    typeof document !== 'undefined' ? document.getElementById('workspace-container') : null;
+
+  const panelMarkup = (
+    <div
+      className={cn(
+        workspaceTarget ? 'absolute inset-0 z-[60]' : 'fixed inset-0 z-[90]',
+        'w-full h-full bg-white dark:bg-[#141414] flex flex-col overflow-hidden animate-in fade-in duration-150'
+      )}
+    >
+      {/* Header */}
+      <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200 dark:border-[#242428] bg-slate-50 dark:bg-[#161618] flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-8 px-2.5 rounded-[6px] border border-slate-200 dark:border-[#2e2e32] bg-white dark:bg-[#1c1c20] hover:bg-slate-100 dark:hover:bg-[#26262b] text-slate-700 dark:text-[#EDEDED] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
+            title="Back (Esc)"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </button>
+          <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <Layers className="w-4 h-4 text-[#3ecf8e]" />
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">{title}</h2>
+              <Layers className="w-4 h-4 text-[#3ecf8e] shrink-0" />
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">{title}</h2>
             </div>
             {subtitle && (
-              <p className="text-xs text-slate-500 dark:text-[#888888] mt-0.5">{subtitle}</p>
+              <p className="text-xs text-slate-500 dark:text-[#888888] mt-0.5 truncate">{subtitle}</p>
             )}
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handlePrintStatement}
-              className="px-2.5 py-1.5 rounded-[6px] border border-slate-200 dark:border-[#2e2e32] bg-white dark:bg-[#1c1c20] hover:bg-slate-100 dark:hover:bg-[#26262b] text-slate-700 dark:text-[#EDEDED] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-              title="Print or save PDF statement for this area/vendor"
-            >
-              <Printer className="w-3.5 h-3.5 text-[#3ecf8e]" />
-              <span>Print Statement</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-[6px] border border-slate-200 dark:border-[#2e2e32] text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-              title="Close"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
         </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handlePrintStatement}
+            className="px-2.5 py-1.5 rounded-[6px] border border-slate-200 dark:border-[#2e2e32] bg-white dark:bg-[#1c1c20] hover:bg-slate-100 dark:hover:bg-[#26262b] text-slate-700 dark:text-[#EDEDED] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            title="Print or save PDF statement for this area/vendor"
+          >
+            <Printer className="w-3.5 h-3.5 text-[#3ecf8e]" />
+            <span>Print Statement</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-[6px] border border-slate-200 dark:border-[#2e2e32] text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+            title="Close (Esc)"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
 
-        {/* Smart Table Body */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-slate-50/50 dark:bg-[#121214]">
-          <SmartTable
-            data={items}
-            columns={columns}
-            rowKey={(r, idx) => `${r.voucher.id}-${r.matchedDepartment}-${idx}`}
-            searchPlaceholder="Search voucher #, payee, category, note..."
-            searchText={(r) =>
-              `${r.voucher.voucher_number} ${r.voucher.recipient_name} ${r.matchedDepartment} ${r.matchedCategory} ${r.voucher.remarks || ''}`
-            }
-            filterGroups={[
-              {
-                label: 'Mode',
-                options: [
-                  {
-                    key: 'CASH',
-                    label: 'Cash',
-                    predicate: (r) => r.voucher.payment_method === 'Physical_Cash',
-                  },
-                  {
-                    key: 'UPI',
-                    label: 'UPI',
-                    predicate: (r) => r.voucher.payment_method === 'Online_UPI',
-                  },
-                ],
-              },
-            ]}
-            computeSubtotal={(rows) => {
-              let total = 0;
-              let cash = 0;
-              let upi = 0;
-              rows.forEach((r) => {
-                total += r.allocatedAmount;
-                if (r.voucher.payment_method === 'Physical_Cash') cash += r.allocatedAmount;
-                else upi += r.allocatedAmount;
-              });
-              return {
-                label: 'Selected Area Subtotal',
-                primaryValue: formatINR(total),
-                secondaryItems: [
-                  { label: 'Cash', value: formatINR(cash), tone: 'amber' },
-                  { label: 'UPI', value: formatINR(upi), tone: 'sky' },
-                ],
-              };
-            }}
-            onRowClick={(r) => openDrawer(r.voucher)}
-            defaultPageSize={15}
-            exportFilename={`asopalav_${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.csv`}
-          />
-        </div>
+      {/* Smart Table Body */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-white dark:bg-[#141414]">
+        <SmartTable
+          data={items}
+          columns={columns}
+          rowKey={(r, idx) => `${r.voucher.id}-${r.matchedDepartment}-${r.matchedPayee || ''}-${idx}`}
+          searchPlaceholder="Search voucher #, payee, category, note..."
+          searchText={(r) =>
+            `${r.voucher.voucher_number} ${r.matchedPayee || ''} ${r.voucher.recipient_name} ${r.matchedDepartment} ${r.matchedCategory} ${r.voucher.remarks || ''}`
+          }
+          filterGroups={[
+            {
+              label: 'Mode',
+              options: [
+                {
+                  key: 'CASH',
+                  label: 'Cash',
+                  predicate: (r) => r.voucher.payment_method === 'Physical_Cash',
+                },
+                {
+                  key: 'UPI',
+                  label: 'UPI',
+                  predicate: (r) => r.voucher.payment_method === 'Online_UPI',
+                },
+              ],
+            },
+          ]}
+          computeSubtotal={(rows) => {
+            let total = 0;
+            let cash = 0;
+            let upi = 0;
+            rows.forEach((r) => {
+              total += r.allocatedAmount;
+              if (r.voucher.payment_method === 'Physical_Cash') cash += r.allocatedAmount;
+              else upi += r.allocatedAmount;
+            });
+            return {
+              label: 'Selected Area Subtotal',
+              primaryValue: formatINR(total),
+              secondaryItems: [
+                { label: 'Cash', value: formatINR(cash), tone: 'amber' },
+                { label: 'UPI', value: formatINR(upi), tone: 'sky' },
+              ],
+            };
+          }}
+          onRowClick={(r) => openDrawer(r.voucher)}
+          defaultPageSize={15}
+          exportFilename={`asopalav_${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.csv`}
+        />
       </div>
     </div>
   );
+
+  if (workspaceTarget) {
+    return createPortal(panelMarkup, workspaceTarget);
+  }
+  return panelMarkup;
 };

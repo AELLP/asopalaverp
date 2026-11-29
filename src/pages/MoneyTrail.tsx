@@ -859,6 +859,7 @@ export const MoneyTrail: React.FC = () => {
                   matchedDepartment: normalizeCostCenterName(v.department_name),
                   matchedCategory: v.category_name || 'Operational Expense',
                   matchedDivision: divisionName,
+                  matchedPayee: v.recipient_name || 'Unknown',
                 }));
               setDrilldownState({
                 isOpen: true,
@@ -1090,6 +1091,7 @@ export const MoneyTrail: React.FC = () => {
                   matchedDepartment: normalizeCostCenterName(v.department_name),
                   matchedCategory: v.category_name || 'Operational Expense',
                   matchedDivision: getParentDepartment(v.department_code || v.department_name).name,
+                  matchedPayee: v.recipient_name || 'Unknown',
                 }));
               setDrilldownState({
                 isOpen: true,

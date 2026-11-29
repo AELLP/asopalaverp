@@ -491,7 +491,10 @@ export const App: React.FC = () => {
         <Sidebar />
 
         {/* 2. Workspace Column */}
-        <div className="flex-1 flex flex-col h-full overflow-y-hidden overflow-x-clip min-w-0 bg-white dark:bg-[#141414]">
+        <div
+          id="workspace-container"
+          className="relative flex-1 flex flex-col h-full overflow-y-hidden overflow-x-clip min-w-0 bg-white dark:bg-[#141414]"
+        >
           {/* Top Command Navigation Header */}
           <header className="shrink-0 z-50 relative select-none bg-white dark:bg-[#141414]">
             <Topbar />
