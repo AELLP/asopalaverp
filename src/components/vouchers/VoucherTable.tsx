@@ -130,7 +130,7 @@ type SortField =
   | 'method'
   | 'status';
 type SortOrder = 'asc' | 'desc';
-type ViewPreset = 'all' | 'cash' | 'upi';
+type ViewPreset = 'all' | 'cash' | 'upi' | 'missing_bill' | 'gst';
 type TableDensity = 'compact' | 'normal' | 'relaxed';
 type SubViewTab = 'grid' | 'analytics_category' | 'analytics_dept' | 'analytics_payee' | 'report';
 
@@ -451,6 +451,15 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
       result = result.filter((v) => v.payment_method === 'Physical_Cash');
     } else if (activeView === 'upi') {
       result = result.filter((v) => v.payment_method === 'Online_UPI');
+    } else if (activeView === 'missing_bill') {
+      result = result.filter(
+        (v) =>
+          v.status !== 'Voided' &&
+          (Number(v.total_amount) || 0) > 500 &&
+          (!Array.isArray(v.bill_photo_urls) || v.bill_photo_urls.length === 0)
+      );
+    } else if (activeView === 'gst') {
+      result = result.filter((v) => Boolean(v.is_gst_invoice || v.vendor_gstin));
     }
 
     // Search query
@@ -1093,6 +1102,8 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
               { id: 'all', label: 'All' },
               { id: 'cash', label: 'Cash Only' },
               { id: 'upi', label: 'UPI Only' },
+              { id: 'missing_bill', label: 'Missing Bill (>₹500)' },
+              { id: 'gst', label: 'GST Bills' },
             ].map((preset) => {
               const isSel = activeView === preset.id;
               return (

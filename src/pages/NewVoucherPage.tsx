@@ -1152,7 +1152,7 @@ export const NewVoucherPage: React.FC = () => {
 
           {/* CARD 1: BASIC DETAILS */}
           <div className="p-4 sm:p-5 rounded-[12px] bg-white dark:bg-[#171717] border border-slate-200 dark:border-[#242424] shadow-2xs space-y-4 min-w-0">
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
               {/* Showroom / Branch */}
               <div className="space-y-1 min-w-0">
                 <label className="block text-xs font-medium text-slate-700 dark:text-[#EDEDED]">
@@ -1219,8 +1219,8 @@ export const NewVoucherPage: React.FC = () => {
 
             {/* Bottom Sub-Row: Amount + Paid From */}
             <div className="pt-3 border-t border-slate-100 dark:border-[#222222] grid grid-cols-1 md:grid-cols-12 gap-3.5 items-start">
-              {/* Left 7 cols: Amount Input */}
-              <div className="md:col-span-7 space-y-1.5">
+              {/* Left 6 cols: Amount Input */}
+              <div className="md:col-span-6 space-y-1.5">
                 <label className="block text-xs font-medium text-slate-800 dark:text-[#EDEDED]">
                   Amount (₹) *
                 </label>
@@ -1252,8 +1252,8 @@ export const NewVoucherPage: React.FC = () => {
                 )}
               </div>
 
-              {/* Right 5 cols: Paid From (UPI vs Cash) */}
-              <div className="md:col-span-5 space-y-1.5">
+              {/* Right 6 cols: Paid From (UPI vs Cash) */}
+              <div className="md:col-span-6 space-y-1.5">
                 <label className="block text-xs font-medium text-slate-800 dark:text-[#EDEDED]">
                   Pay Mode *
                 </label>
@@ -1266,21 +1266,21 @@ export const NewVoucherPage: React.FC = () => {
                       setPaymentMethod('Online_UPI');
                     }}
                     className={cn(
-                      'p-2 rounded-[6px] border text-left flex flex-col justify-between cursor-pointer transition-all shadow-2xs h-10 min-h-[40px]',
+                      'px-2.5 py-1.5 rounded-[6px] border text-left flex flex-col justify-between gap-0.5 cursor-pointer transition-all shadow-2xs min-h-[44px]',
                       paymentMethod === 'Online_UPI'
                         ? 'bg-sky-500/10 border-sky-400 text-slate-900 dark:text-white ring-1 ring-sky-400/30'
                         : 'bg-white dark:bg-[#181818] border-slate-200 dark:border-[#282828] text-slate-700 dark:text-[#A1A1A1] hover:bg-slate-50 dark:hover:bg-[#202020]'
                     )}
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between w-full">
                       <span className="text-xs font-medium flex items-center gap-1.5">
-                        <CreditCard className="w-3.5 h-3.5 text-sky-500" />
+                        <CreditCard className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                         <span>UPI</span>
                       </span>
-                      {paymentMethod === 'Online_UPI' && <Check className="w-3 h-3 text-sky-400 stroke-[2.5]" />}
+                      {paymentMethod === 'Online_UPI' && <Check className="w-3 h-3 text-sky-400 stroke-[2.5] shrink-0" />}
                     </div>
-                    <span className="text-[9.5px] font-mono text-sky-500 dark:text-sky-400 tabular-nums font-semibold leading-none">
-                      UPI: {formatINR(upiBalance)}
+                    <span className="text-[10px] font-mono text-sky-500 dark:text-sky-400 tabular-nums font-semibold leading-none truncate block w-full">
+                      {formatINR(upiBalance)}
                     </span>
                   </button>
 
@@ -1291,21 +1291,21 @@ export const NewVoucherPage: React.FC = () => {
                       setPaymentMethod('Physical_Cash');
                     }}
                     className={cn(
-                      'p-2 rounded-[6px] border text-left flex flex-col justify-between cursor-pointer transition-all shadow-2xs h-10 min-h-[40px]',
+                      'px-2.5 py-1.5 rounded-[6px] border text-left flex flex-col justify-between gap-0.5 cursor-pointer transition-all shadow-2xs min-h-[44px]',
                       paymentMethod === 'Physical_Cash'
                         ? 'bg-emerald-500/10 border-[#3ecf8e] text-slate-900 dark:text-white ring-1 ring-[#3ecf8e]/30'
                         : 'bg-white dark:bg-[#181818] border-slate-200 dark:border-[#282828] text-slate-700 dark:text-[#A1A1A1] hover:bg-slate-50 dark:hover:bg-[#202020]'
                     )}
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between w-full">
                       <span className="text-xs font-medium flex items-center gap-1.5">
-                        <IndianRupee className="w-3.5 h-3.5 text-emerald-600 dark:text-[#3ecf8e] stroke-[2.2]" />
+                        <IndianRupee className="w-3.5 h-3.5 text-emerald-600 dark:text-[#3ecf8e] stroke-[2.2] shrink-0" />
                         <span>Cash</span>
                       </span>
-                      {paymentMethod === 'Physical_Cash' && <Check className="w-3 h-3 text-[#3ecf8e] stroke-[2.5]" />}
+                      {paymentMethod === 'Physical_Cash' && <Check className="w-3 h-3 text-[#3ecf8e] stroke-[2.5] shrink-0" />}
                     </div>
-                    <span className="text-[9.5px] font-mono text-emerald-600 dark:text-[#3ecf8e] tabular-nums font-semibold leading-none">
-                      Cash: {formatINR(cashBalance)}
+                    <span className="text-[10px] font-mono text-emerald-600 dark:text-[#3ecf8e] tabular-nums font-semibold leading-none truncate block w-full">
+                      {formatINR(cashBalance)}
                     </span>
                   </button>
                 </div>

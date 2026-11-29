@@ -726,7 +726,7 @@ export const DashboardPage: React.FC = () => {
                     ? 'Showroom Operations'
                     : activeViewMode === 'auditor'
                     ? 'Audit & Compliance'
-                    : 'Showroom Overview & Command Center'}
+                    : 'Showroom Overview'}
                 </span>
               </h1>
 
@@ -1987,10 +1987,10 @@ export const DashboardPage: React.FC = () => {
                     <ShieldCheck className="w-4 h-4 text-[#3ecf8e]" />
                     <div>
                       <h3 className="text-sm font-medium text-slate-900 dark:text-white font-sans">
-                        Statutory Security & Period Lock
+                        Audit Trail &amp; Monthly Lock
                       </h3>
                       <p className="text-[11px] text-slate-500 dark:text-[#888]">
-                        Cryptographic hash chain & period close audit
+                        Activity history &amp; period close check
                       </p>
                     </div>
                   </div>

@@ -14,12 +14,13 @@ export const PageTransition: React.FC<PageTransitionProps> = ({ pageKey, childre
     const mainEl = document.querySelector('main');
     if (mainEl) {
       mainEl.scrollTop = 0;
+      mainEl.scrollLeft = 0;
     }
-    window.scrollTo({ top: 0, behavior: 'instant' });
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   }, [pageKey]);
 
   return (
-    <div ref={containerRef} key={pageKey} className="w-full min-h-full flex-1 flex flex-col animate-in fade-in duration-100">
+    <div ref={containerRef} key={pageKey} className="w-full max-w-full min-w-0 min-h-full flex-1 flex flex-col animate-in fade-in duration-100">
       {children}
     </div>
   );

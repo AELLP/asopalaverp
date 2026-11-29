@@ -4626,6 +4626,74 @@ class ERPService {
     return { updatedRecordsCount };
   }
 
+  /**
+   * Consolidate legacy case/typo department labels across historical vouchers, splits, staff, and advances
+   * using canonical mapping pairs (e.g. [{ from: 'Skd', to: 'SKD' }]).
+   */
+  async normalizeLegacyDepartments(
+    pairs: Array<{ from: string; to: string }>,
+    userName: string,
+    userRole: string
+  ): Promise<{ updatedRecordsCount: number }> {
+    let updatedRecordsCount = 0;
+
+    for (const pair of pairs) {
+      const cleanOld = pair.from.trim();
+      const cleanNew = pair.to.trim();
+      if (!cleanOld || !cleanNew || cleanOld === cleanNew) continue;
+
+      const { data: vData, error: vErr } = await supabase
+        .from('expense_vouchers')
+        .update({ department_name: cleanNew })
+        .eq('department_name', cleanOld)
+        .select('voucher_number');
+      if (vErr) throw new Error(vErr.message);
+      if (vData) updatedRecordsCount += vData.length;
+
+      const { data: sData, error: sErr } = await supabase
+        .from('voucher_splits')
+        .update({ department_name: cleanNew })
+        .eq('department_name', cleanOld)
+        .select('id');
+      if (sErr) throw new Error(sErr.message);
+      if (sData) updatedRecordsCount += sData.length;
+
+      const { data: stData, error: stErr } = await supabase
+        .from('staff_members')
+        .update({ department_name: cleanNew })
+        .eq('department_name', cleanOld)
+        .select('staff_code');
+      if (stErr) throw new Error(stErr.message);
+      if (stData) updatedRecordsCount += stData.length;
+
+      const { data: advData, error: advErr } = await supabase
+        .from('staff_advances')
+        .update({ department_name: cleanNew })
+        .eq('department_name', cleanOld)
+        .select('id');
+      if (advErr) throw new Error(advErr.message);
+      if (advData) updatedRecordsCount += advData.length;
+    }
+
+    await logSecurityEvent({
+      userName,
+      userRole,
+      actionType: 'Master_Data_Rename',
+      targetEntity: 'department',
+      targetIdentifier: 'LEGACY_CONSOLIDATION',
+      eventDescription: `Consolidated ${pairs.length} legacy department labels across ${updatedRecordsCount} historical records.`,
+      justification: `Admin triggered legacy cost center label consolidation`,
+    });
+
+    useVoucherStore.getState().invalidateMasterData();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('asopalav:master-data-updated', { detail: { table: 'department' } }));
+      window.dispatchEvent(new Event('asopalav:vouchers-updated'));
+    }
+
+    return { updatedRecordsCount };
+  }
+
   async createDepartment(dept: any, userName: string, userRole: string) {
     const { error } = await supabase.from('departments').insert([dept]);
     if (error) throw new Error(error.message);

@@ -24,6 +24,7 @@ import {
   Edit3,
   Loader2,
   AlertCircle,
+  Columns,
 } from 'lucide-react';
 import { useAuthStore, isPrivilegedAdminRole } from '@/store/authStore';
 import { erpService } from '@/lib/erpService';
@@ -101,6 +102,34 @@ export const TreasuryPassbookTable: React.FC<TreasuryPassbookTableProps> = ({
 
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(25);
+
+  const PASSBOOK_COLUMNS = [
+    { key: 'seq', label: '#' },
+    { key: 'datetime', label: 'Date & Time' },
+    { key: 'account', label: 'Account' },
+    { key: 'reference', label: 'Voucher / Slip #' },
+    { key: 'debit', label: 'Withdrawal (-)' },
+    { key: 'credit', label: 'Deposit (+)' },
+    { key: 'balance', label: 'Running Balance' },
+    { key: 'handler', label: 'Handled By' },
+  ] as const;
+
+  const [hiddenCols, setHiddenCols] = useState<Set<string>>(() => new Set());
+  const [isColPickerOpen, setIsColPickerOpen] = useState<boolean>(false);
+  const visibleColCount = PASSBOOK_COLUMNS.filter((c) => !hiddenCols.has(c.key)).length;
+
+  const toggleColumn = (key: string) => {
+    setHiddenCols((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        if (PASSBOOK_COLUMNS.length - next.size <= 1) return prev;
+        next.add(key);
+      }
+      return next;
+    });
+  };
 
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -328,6 +357,20 @@ export const TreasuryPassbookTable: React.FC<TreasuryPassbookTableProps> = ({
 
   const totalPages = Math.max(1, Math.ceil(filteredEntries.length / pageSize));
 
+  const filteredSubtotal = useMemo(() => {
+    let credits = 0;
+    let debits = 0;
+    filteredEntries.forEach((e) => {
+      credits += Number(e.credit_amount) || 0;
+      debits += Number(e.debit_amount) || 0;
+    });
+    return {
+      credits,
+      debits,
+      net: credits - debits,
+    };
+  }, [filteredEntries]);
+
   return (
     <div
       className={cn(
@@ -356,7 +399,31 @@ export const TreasuryPassbookTable: React.FC<TreasuryPassbookTableProps> = ({
           </div>
         </div>
 
-        
+        <button
+          type="button"
+          onClick={() => {
+            triggerHaptic('selection');
+            const summaryText = [
+              `Asopalav ERP — Cash & UPI Summary`,
+              `Cash Drawer Balance: ${formatINR(currentCashBalance)}`,
+              `UPI Balance: ${formatINR(currentUpiBalance)}`,
+              `Filtered Entries (${filteredEntries.length}):`,
+              `  + Deposits: ${formatINR(filteredSubtotal.credits)}`,
+              `  - Withdrawals: ${formatINR(filteredSubtotal.debits)}`,
+              `  = Net Change: ${filteredSubtotal.net >= 0 ? '+' : '-'}${formatINR(Math.abs(filteredSubtotal.net))}`,
+            ].join('\n');
+            if (navigator.clipboard?.writeText) {
+              navigator.clipboard.writeText(summaryText).then(() => {
+                showToast({ type: 'success', title: 'Summary Copied', message: 'Ready to paste into WhatsApp.' });
+              }).catch(() => {});
+            }
+          }}
+          className="h-8 px-3 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] bg-white dark:bg-[#141414] hover:bg-slate-100 dark:hover:bg-[#222] text-slate-700 dark:text-[#EDEDED] text-xs font-medium font-sans inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 shadow-2xs"
+          title="Copy formatted Cash & UPI digest for WhatsApp"
+        >
+          <Copy className="w-3.5 h-3.5 text-[#3ecf8e]" />
+          <span>Copy Summary</span>
+        </button>
       </div>
 
       {/* 2. Filters Toolbar */}
@@ -570,6 +637,69 @@ export const TreasuryPassbookTable: React.FC<TreasuryPassbookTableProps> = ({
                 <span>Reset</span>
               </button>
             )}
+
+            {/* Hide / View Columns */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setIsColPickerOpen((o) => !o);
+                }}
+                className={cn(
+                  'h-8 px-2.5 rounded-[6px] border text-xs font-medium font-sans flex items-center gap-1.5 transition-colors cursor-pointer',
+                  isColPickerOpen || hiddenCols.size > 0
+                    ? 'border-[#3ecf8e] bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e]'
+                    : 'border-slate-200 dark:border-[#282828] bg-white dark:bg-[#141414] text-slate-700 dark:text-[#A1A1A1] hover:text-slate-900 dark:hover:text-white'
+                )}
+              >
+                <Columns className="w-3.5 h-3.5" />
+                <span>
+                  Columns ({visibleColCount}/{PASSBOOK_COLUMNS.length})
+                </span>
+              </button>
+
+              {isColPickerOpen && (
+                <div className="absolute right-0 top-full mt-1.5 z-40 w-52 rounded-[8px] border border-slate-200 dark:border-[#2e2e2e] bg-white dark:bg-[#18181a] shadow-lg p-2 space-y-1">
+                  <div className="flex items-center justify-between px-1.5 py-1 border-b border-slate-100 dark:border-[#242424] mb-1">
+                    <span className="text-[11px] font-mono uppercase text-slate-400">Show / Hide</span>
+                    {hiddenCols.size > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setHiddenCols(new Set())}
+                        className="text-[11px] text-[#3ecf8e] hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-2.5 h-2.5" />
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  {PASSBOOK_COLUMNS.map((col) => {
+                    const isVisible = !hiddenCols.has(col.key);
+                    return (
+                      <button
+                        key={col.key}
+                        type="button"
+                        onClick={() => toggleColumn(col.key)}
+                        className="w-full flex items-center justify-between px-2 py-1.5 rounded-[4px] hover:bg-slate-50 dark:hover:bg-[#222] text-left text-xs text-slate-700 dark:text-[#EDEDED] cursor-pointer"
+                      >
+                        <span className={cn(!isVisible && 'text-slate-400 line-through')}>{col.label}</span>
+                        <span
+                          className={cn(
+                            'w-4 h-4 rounded-[3px] border flex items-center justify-center',
+                            isVisible
+                              ? 'bg-[#3ecf8e] border-[#3ecf8e] text-[#171717]'
+                              : 'border-slate-300 dark:border-[#3a3a3a]'
+                          )}
+                        >
+                          {isVisible && <Check className="w-3 h-3 stroke-[2.5]" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -599,20 +729,20 @@ export const TreasuryPassbookTable: React.FC<TreasuryPassbookTableProps> = ({
           <table className="w-full border-collapse text-left text-xs font-mono">
             <thead className="sticky top-0 z-10">
               <tr className="border-b border-slate-200 dark:border-[#242424] bg-slate-50 dark:bg-[#141414] text-[11px] text-slate-500 dark:text-[#A1A1A1] font-sans font-medium">
-                <th className="py-2.5 px-3 whitespace-nowrap">#</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Date &amp; Time</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Account</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Voucher / Slip #</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap text-rose-600 dark:text-rose-400">Withdrawal (-)</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap text-emerald-600 dark:text-[#3ecf8e]">Deposit (+)</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap text-slate-900 dark:text-white">Running Balance</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Handled By</th>
+                {!hiddenCols.has('seq') && <th className="py-2.5 px-3 whitespace-nowrap">#</th>}
+                {!hiddenCols.has('datetime') && <th className="py-2.5 px-3 whitespace-nowrap">Date &amp; Time</th>}
+                {!hiddenCols.has('account') && <th className="py-2.5 px-3 whitespace-nowrap">Account</th>}
+                {!hiddenCols.has('reference') && <th className="py-2.5 px-3 whitespace-nowrap">Voucher / Slip #</th>}
+                {!hiddenCols.has('debit') && <th className="py-2.5 px-3 text-right whitespace-nowrap text-rose-600 dark:text-rose-400">Withdrawal (-)</th>}
+                {!hiddenCols.has('credit') && <th className="py-2.5 px-3 text-right whitespace-nowrap text-emerald-600 dark:text-[#3ecf8e]">Deposit (+)</th>}
+                {!hiddenCols.has('balance') && <th className="py-2.5 px-3 text-right whitespace-nowrap text-slate-900 dark:text-white">Running Balance</th>}
+                {!hiddenCols.has('handler') && <th className="py-2.5 px-3 whitespace-nowrap">Handled By</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-[#242424]">
               {filteredEntries.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 px-4 text-center">
+                  <td colSpan={visibleColCount} className="py-10 px-4 text-center">
                     <EmptyState
                       icon={RotateCcw}
                       title="No passbook records found"
@@ -646,136 +776,152 @@ export const TreasuryPassbookTable: React.FC<TreasuryPassbookTableProps> = ({
                       className="hover:bg-slate-50 dark:hover:bg-[#1a1a1a] transition-colors"
                     >
                       {/* # */}
-                      <td className="py-2.5 px-3 text-slate-400 dark:text-zinc-500 font-mono text-[11px] whitespace-nowrap">
-                        #{rowSeq}
-                      </td>
+                      {!hiddenCols.has('seq') && (
+                        <td className="py-2.5 px-3 text-slate-400 dark:text-zinc-500 font-mono text-[11px] whitespace-nowrap">
+                          #{rowSeq}
+                        </td>
+                      )}
 
                       {/* Date & Time */}
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <div className="flex flex-col gap-0.5">
-                          <span className="font-semibold text-slate-900 dark:text-white font-mono text-xs">
-                            {formatDate(entry.created_at, 'dd MMM yyyy')}
-                          </span>
-                          <span className="text-[10px] text-slate-400 dark:text-zinc-500 font-mono flex items-center gap-1">
-                            <Clock className="w-2.5 h-2.5" />
-                            {formatDate(entry.created_at, 'HH:mm')} ({formatDate(entry.created_at, 'EEE')})
-                          </span>
-                        </div>
-                      </td>
+                      {!hiddenCols.has('datetime') && (
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="flex flex-col gap-0.5">
+                            <span className="font-semibold text-slate-900 dark:text-white font-mono text-xs">
+                              {formatDate(entry.created_at, 'dd MMM yyyy')}
+                            </span>
+                            <span className="text-[10px] text-slate-400 dark:text-zinc-500 font-mono flex items-center gap-1">
+                              <Clock className="w-2.5 h-2.5" />
+                              {formatDate(entry.created_at, 'HH:mm')} ({formatDate(entry.created_at, 'EEE')})
+                            </span>
+                          </div>
+                        </td>
+                      )}
 
                       {/* Account Channel */}
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span
-                          className={cn(
-                            'inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] font-sans font-medium text-[11px] border',
-                            isUpi
-                              ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-200 dark:border-blue-500/20'
-                              : 'bg-emerald-50 dark:bg-[#3ecf8e]/10 text-emerald-700 dark:text-[#3ecf8e] border-emerald-200 dark:border-[#3ecf8e]/20'
-                          )}
-                        >
-                          {isUpi ? <Building2 className="w-3 h-3" /> : <IndianRupee className="w-3 h-3 stroke-[2.2]" />}
-                          <span>{entry.wallet_type === 'UPI' ? 'UPI' : 'Cash'}</span>
-                        </span>
-                      </td>
+                      {!hiddenCols.has('account') && (
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <span
+                            className={cn(
+                              'inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] font-sans font-medium text-[11px] border',
+                              isUpi
+                                ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-200 dark:border-blue-500/20'
+                                : 'bg-emerald-50 dark:bg-[#3ecf8e]/10 text-emerald-700 dark:text-[#3ecf8e] border-emerald-200 dark:border-[#3ecf8e]/20'
+                            )}
+                          >
+                            {isUpi ? <Building2 className="w-3 h-3" /> : <IndianRupee className="w-3 h-3 stroke-[2.2]" />}
+                            <span>{entry.wallet_type === 'UPI' ? 'UPI' : 'Cash'}</span>
+                          </span>
+                        </td>
+                      )}
 
                       {/* Voucher / Slip # */}
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(refCode)}
-                            className="inline-flex items-center gap-1 font-mono font-medium text-slate-700 dark:text-[#EDEDED] hover:text-[#3ecf8e] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#202024] border border-slate-200 dark:border-[#2e2e34] transition-colors cursor-pointer text-xs"
-                            title="Copy reference number"
-                          >
-                            <span>{refCode}</span>
-                            {copiedRef === refCode ? (
-                              <Check className="w-2.5 h-2.5 text-[#3ecf8e]" />
-                            ) : (
-                              <Copy className="w-2.5 h-2.5 text-slate-400" />
-                            )}
-                          </button>
+                      {!hiddenCols.has('reference') && (
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(refCode)}
+                              className="inline-flex items-center gap-1 font-mono font-medium text-slate-700 dark:text-[#EDEDED] hover:text-[#3ecf8e] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#202024] border border-slate-200 dark:border-[#2e2e34] transition-colors cursor-pointer text-xs"
+                              title="Copy reference number"
+                            >
+                              <span>{refCode}</span>
+                              {copiedRef === refCode ? (
+                                <Check className="w-2.5 h-2.5 text-[#3ecf8e]" />
+                              ) : (
+                                <Copy className="w-2.5 h-2.5 text-slate-400" />
+                              )}
+                            </button>
 
-                          {(() => {
-                            const isAuditor = user?.role_code === 'Auditor';
-                            const isStoreManager = user?.role_code === 'Store_Manager';
-                            const isPrivileged = isPrivilegedAdminRole(user?.role_code);
-                            const todayStr = new Date().toISOString().slice(0, 10);
-                            const entryDate = (entry.created_at || '').slice(0, 10);
-                            const isToday = entryDate === todayStr;
+                            {(() => {
+                              const isAuditor = user?.role_code === 'Auditor';
+                              const isStoreManager = user?.role_code === 'Store_Manager';
+                              const isPrivileged = isPrivilegedAdminRole(user?.role_code);
+                              const todayStr = new Date().toISOString().slice(0, 10);
+                              const entryDate = (entry.created_at || '').slice(0, 10);
+                              const isToday = entryDate === todayStr;
 
-                            const canEditFloat = !isAuditor && entry.transaction_type === 'Float_Topup' && (isPrivileged || (isStoreManager && isToday));
+                              const canEditFloat = !isAuditor && entry.transaction_type === 'Float_Topup' && (isPrivileged || (isStoreManager && isToday));
 
-                            if (!canEditFloat) return null;
+                              if (!canEditFloat) return null;
 
-                            return (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleOpenFloatEdit({
-                                    allocationNumber: refCode,
-                                    currentAmount: credit,
-                                    notes: parsed.title,
-                                    branchId: entry.branch_id || selectedBranchId,
-                                  })
-                                }
-                                className="p-1 rounded-[4px] text-slate-400 hover:text-emerald-600 dark:hover:text-[#3ecf8e] hover:bg-emerald-500/10 transition-colors cursor-pointer"
-                                title="Edit today's float top-up amount"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                            );
-                          })()}
-                        </div>
-                      </td>
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleOpenFloatEdit({
+                                      allocationNumber: refCode,
+                                      currentAmount: credit,
+                                      notes: parsed.title,
+                                      branchId: entry.branch_id || selectedBranchId,
+                                    })
+                                  }
+                                  className="p-1 rounded-[4px] text-slate-400 hover:text-emerald-600 dark:hover:text-[#3ecf8e] hover:bg-emerald-500/10 transition-colors cursor-pointer"
+                                  title="Edit today's float top-up amount"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                              );
+                            })()}
+                          </div>
+                        </td>
+                      )}
 
                       {/* Withdrawal (-) */}
-                      <td className="py-2.5 px-3 text-right font-medium tabular-nums whitespace-nowrap">
-                        {debit > 0 ? (
-                          <span className="text-rose-600 dark:text-rose-400 font-bold font-mono text-xs">
-                            -{formatINR(debit)}
-                          </span>
-                        ) : (
-                          <span className="text-slate-300 dark:text-zinc-600 font-mono text-xs">—</span>
-                        )}
-                      </td>
+                      {!hiddenCols.has('debit') && (
+                        <td className="py-2.5 px-3 text-right font-medium tabular-nums whitespace-nowrap">
+                          {debit > 0 ? (
+                            <span className="text-rose-600 dark:text-rose-400 font-bold font-mono text-xs">
+                              -{formatINR(debit)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300 dark:text-zinc-600 font-mono text-xs">—</span>
+                          )}
+                        </td>
+                      )}
 
                       {/* Deposit (+) */}
-                      <td className="py-2.5 px-3 text-right font-medium tabular-nums whitespace-nowrap">
-                        {credit > 0 ? (
-                          <span className="text-emerald-600 dark:text-[#3ecf8e] font-bold font-mono text-xs">
-                            +{formatINR(credit)}
-                          </span>
-                        ) : (
-                          <span className="text-slate-300 dark:text-zinc-600 font-mono text-xs">—</span>
-                        )}
-                      </td>
+                      {!hiddenCols.has('credit') && (
+                        <td className="py-2.5 px-3 text-right font-medium tabular-nums whitespace-nowrap">
+                          {credit > 0 ? (
+                            <span className="text-emerald-600 dark:text-[#3ecf8e] font-bold font-mono text-xs">
+                              +{formatINR(credit)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-300 dark:text-zinc-600 font-mono text-xs">—</span>
+                          )}
+                        </td>
+                      )}
 
                       {/* Running Balance */}
-                      <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
-                        <div className="inline-flex flex-col items-end">
-                          <span className="font-bold font-mono text-slate-900 dark:text-white text-xs">
-                            {formatINR(runningBal !== undefined ? runningBal : (Number(entry.running_balance) || 0))}
-                          </span>
-                          <span className="text-[9.5px] font-sans text-slate-400 dark:text-[#737373]">
-                            {isUpi ? 'UPI Bal' : 'Till Bal'}
-                          </span>
-                        </div>
-                      </td>
+                      {!hiddenCols.has('balance') && (
+                        <td className="py-2.5 px-3 text-right tabular-nums whitespace-nowrap">
+                          <div className="inline-flex flex-col items-end">
+                            <span className="font-bold font-mono text-slate-900 dark:text-white text-xs">
+                              {formatINR(runningBal !== undefined ? runningBal : (Number(entry.running_balance) || 0))}
+                            </span>
+                            <span className="text-[9.5px] font-sans text-slate-400 dark:text-[#737373]">
+                              {isUpi ? 'UPI Bal' : 'Till Bal'}
+                            </span>
+                          </div>
+                        </td>
+                      )}
 
                       {/* Handled By */}
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-1 font-sans text-xs text-slate-800 dark:text-zinc-200">
-                            <User className="w-3 h-3 text-slate-400" />
-                            <span>{entry.cashier_name || 'Cashier'}</span>
+                      {!hiddenCols.has('handler') && (
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-1 font-sans text-xs text-slate-800 dark:text-zinc-200">
+                              <User className="w-3 h-3 text-slate-400" />
+                              <span>{entry.cashier_name || 'Cashier'}</span>
+                            </div>
+                            {entry.authorized_by_name && (
+                              <span className="text-[10px] text-slate-400 dark:text-[#737373] block font-sans">
+                                Auth: {entry.authorized_by_name}
+                              </span>
+                            )}
                           </div>
-                          {entry.authorized_by_name && (
-                            <span className="text-[10px] text-slate-400 dark:text-[#737373] block font-sans">
-                              Auth: {entry.authorized_by_name}
-                            </span>
-                          )}
-                        </div>
-                      </td>
+                        </td>
+                      )}
                     </tr>
                   );
                 })
@@ -784,6 +930,35 @@ export const TreasuryPassbookTable: React.FC<TreasuryPassbookTableProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Filtered Subtotal Strip */}
+      {filteredEntries.length > 0 && (
+        <div className="px-3.5 sm:px-4 py-2.5 bg-slate-50/80 dark:bg-[#141416] border-b border-slate-200 dark:border-[#242424] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="font-sans text-slate-600 dark:text-[#A1A1A1] flex items-center gap-2">
+            <span className="font-medium text-slate-800 dark:text-[#EDEDED]">
+              Subtotal across {filteredEntries.length} filtered entries:
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+            <span className="text-emerald-600 dark:text-[#3ecf8e] font-semibold">
+              Deposits: +{formatINR(filteredSubtotal.credits)}
+            </span>
+            <span className="text-rose-600 dark:text-rose-400 font-semibold">
+              Withdrawals: -{formatINR(filteredSubtotal.debits)}
+            </span>
+            <span
+              className={cn(
+                'font-bold px-2 py-0.5 rounded-[4px] border',
+                filteredSubtotal.net >= 0
+                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border-emerald-500/20'
+                  : 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/20'
+              )}
+            >
+              Net: {filteredSubtotal.net >= 0 ? '+' : '-'}{formatINR(Math.abs(filteredSubtotal.net))}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* 4. Pagination */}
       <div className="p-3 sm:p-3.5 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs font-sans">

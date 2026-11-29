@@ -23,7 +23,7 @@ import { useNotificationStore } from '@/store/notificationStore';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { toast } from '@/components/ui/ToastContainer';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
-import { getParentCategory, getParentDepartment } from '@/lib/hierarchyConfig';
+import { getParentCategory, getParentDepartment, normalizeCostCenterName } from '@/lib/hierarchyConfig';
 
 import {
   Building2,
@@ -183,8 +183,46 @@ export const ShowroomSettingsPage: React.FC = () => {
     setStaffAdvanceBetaEnabled,
   } = useUIStore();
   const { branches, fetchBranchesAndWallets } = useBranchStore();
-  const { categories, departments, couriers, refresh } = useVouchers();
+  const { vouchers, categories, departments, couriers, refresh } = useVouchers();
   const { broadcast, setBroadcast } = useNotificationStore();
+  const [isNormalizingDepts, setIsNormalizingDepts] = useState(false);
+
+  // Detect any legacy case/typo department labels in historical vouchers
+  const legacyDeptVariants = useMemo(() => {
+    const counts = new Map<string, { from: string; to: string; count: number }>();
+    vouchers.forEach((v) => {
+      const raw = (v.department_name || '').trim();
+      if (!raw) return;
+      const canonical = normalizeCostCenterName(raw);
+      if (canonical !== raw) {
+        const key = `${raw}::${canonical}`;
+        const prev = counts.get(key) || { from: raw, to: canonical, count: 0 };
+        counts.set(key, { ...prev, count: prev.count + 1 });
+      }
+    });
+    return Array.from(counts.values()).sort((a, b) => b.count - a.count);
+  }, [vouchers]);
+
+  const handleConsolidateLegacyDepartments = async () => {
+    if (legacyDeptVariants.length === 0 || isNormalizingDepts) return;
+    setIsNormalizingDepts(true);
+    triggerHaptic('selection');
+    try {
+      const { updatedRecordsCount } = await erpService.normalizeLegacyDepartments(
+        legacyDeptVariants.map((v) => ({ from: v.from, to: v.to })),
+        user ? `${user.first_name} ${user.last_name}`.trim() : 'Admin',
+        user?.role_code || 'Super_Admin'
+      );
+      await refresh();
+      toast.success(
+        `Consolidated ${legacyDeptVariants.length} legacy labels across ${updatedRecordsCount} records.`
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not consolidate department labels.');
+    } finally {
+      setIsNormalizingDepts(false);
+    }
+  };
 
   // Active Tab State (Default to 'periods')
   const [activeTabId, setActiveTabId] = useState<SettingsTabId>('periods');
@@ -818,11 +856,11 @@ SET rate_label = EXCLUDED.rate_label,
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base sm:text-lg font-semibold tracking-tight text-slate-900 dark:text-white font-sans">
-                  Showroom Settings &amp; Catalogues
+                  Shop Settings
                 </h1>
               </div>
               <p className="text-xs text-slate-500 dark:text-zinc-400 font-sans hidden sm:block">
-                Centralized ERP configuration, master catalogues, branch settings, and system rules
+                Manage branches, expense categories, departments and account rules.
               </p>
             </div>
           </div>
@@ -1236,6 +1274,47 @@ SET rate_label = EXCLUDED.rate_label,
                         <RefreshCw className={cn('w-3.5 h-3.5 text-[#3ecf8e]', isLoading && 'animate-spin')} />
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {/* Legacy Department Name Consolidation Banner */}
+                {activeTabId === 'departments' && (
+                  <div className="p-3.5 rounded-[8px] bg-slate-50 dark:bg-[#161618] border border-slate-200 dark:border-[#2e2e32] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-xs text-slate-900 dark:text-white">
+                          Department Label Consistency Check
+                        </span>
+                        {legacyDeptVariants.length === 0 ? (
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded-[4px] bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/20 font-medium">
+                            All Voucher Labels Clean
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded-[4px] bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 font-medium">
+                            {legacyDeptVariants.length} legacy case/typo variant{legacyDeptVariants.length > 1 ? 's' : ''} found
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-[#A1A1A1]">
+                        {legacyDeptVariants.length === 0
+                          ? 'Every voucher uses standardized department names.'
+                          : legacyDeptVariants
+                              .slice(0, 5)
+                              .map((v) => `"${v.from}" -> "${v.to}" (${v.count})`)
+                              .join(' · ')}
+                      </p>
+                    </div>
+                    {legacyDeptVariants.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={isNormalizingDepts}
+                        onClick={handleConsolidateLegacyDepartments}
+                        className="px-3 py-1.5 rounded-[6px] bg-[#3ecf8e] hover:bg-[#24b47e] disabled:opacity-50 text-[#171717] font-semibold text-xs font-sans flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-xs"
+                      >
+                        <RefreshCw className={cn('w-3.5 h-3.5', isNormalizingDepts && 'animate-spin')} />
+                        <span>{isNormalizingDepts ? 'Consolidating...' : 'Consolidate Legacy Names'}</span>
+                      </button>
+                    )}
                   </div>
                 )}
 

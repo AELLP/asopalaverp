@@ -165,11 +165,12 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
     expenses: 'All Expenses',
     treasury: 'Cash Drawer & UPI',
     advances: 'Staff Advances (Beta)',
-    reports: 'Financial & Audit Reports',
-    'money-trail': 'Money Trail & Fund Flow Forensics',
+    reports: 'Financial Reports',
+    moneytrail: 'Money Trail',
+    'money-trail': 'Money Trail',
     staff: 'Staff Directory',
     settings: 'Shop Settings',
-    audit: 'Activity History',
+    audit: 'Activity Log',
     notifications: 'Alerts & Messages',
     profile: 'My Profile',
     search: 'Search Everything',
@@ -183,7 +184,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
         {/* ========================================================================= */}
         {/* SECTION 1 (LEFT): SIDEBAR TOGGLE & SUPABASE STUDIO BREADCRUMB             */}
         {/* ========================================================================= */}
-        <div className="flex items-center gap-2.5 sm:gap-3 shrink-0 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
           {/* Desktop Sidebar Toggle */}
           <button
             type="button"
@@ -242,7 +243,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
             type="button"
             onClick={() => setSearchOpen(true)}
             aria-label="Global Search"
-            className="hidden lg:flex items-center justify-between h-9 px-3 w-48 xl:w-60 bg-slate-50/50 dark:bg-[#181818] hover:bg-slate-100 dark:hover:bg-[#202020] border border-slate-200/80 dark:border-[#242424] hover:border-slate-300 dark:hover:border-[#2e2e2e] rounded-[6px] text-xs text-slate-400 dark:text-[#888888] transition-colors cursor-pointer group shadow-2xs select-none shrink-0"
+            className="hidden lg:flex items-center justify-between h-9 px-2.5 xl:px-3 w-32 xl:w-56 bg-slate-50/50 dark:bg-[#181818] hover:bg-slate-100 dark:hover:bg-[#202020] border border-slate-200/80 dark:border-[#242424] hover:border-slate-300 dark:hover:border-[#2e2e2e] rounded-[6px] text-xs text-slate-400 dark:text-[#888888] transition-colors cursor-pointer group shadow-2xs select-none shrink-0"
             title="Search expenses, staff, receipts & cash... (Ctrl+K)"
           >
             <div className="flex items-center gap-2 min-w-0">
@@ -437,7 +438,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
                 />
               </div>
 
-              <span className="hidden sm:inline-block text-xs font-semibold text-slate-800 dark:text-zinc-200 max-w-[95px] truncate font-sans">
+              <span className="hidden sm:inline-block text-xs font-semibold text-slate-800 dark:text-zinc-200 max-w-[72px] xl:max-w-[110px] truncate font-sans">
                 {user?.first_name || 'Admin'}
               </span>
 

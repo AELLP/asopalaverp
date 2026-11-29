@@ -170,6 +170,7 @@ const STORAGE_KEY = 'asopalav_hierarchy_overrides';
 interface HierarchyOverrides {
   categoryParents?: Record<string, string>;
   departmentParents?: Record<string, { code: string; name: string }>;
+  divisionBudgets?: Record<string, number>;
 }
 
 function getStoredOverrides(): HierarchyOverrides {
@@ -291,9 +292,12 @@ export function getParentDepartment(deptCodeOrName?: string | null): { code: str
     }
   }
 
-  // 2. Explicit direct check for CC
   const upper = key.toUpperCase();
-  if (upper === 'DEP-CC' || upper === 'CC') {
+  const hasWord = (wordPattern: string) =>
+    new RegExp(`(^|[^A-Z0-9])(${wordPattern})([^A-Z0-9]|$)`, 'i').test(upper);
+
+  // 2. Explicit direct check for CC
+  if (upper === 'DEP-CC' || hasWord('CC|CHANIYA')) {
     return { code: 'DIV-CC', name: 'Chaniya Choli (CC) Division' };
   }
 
@@ -302,31 +306,64 @@ export function getParentDepartment(deptCodeOrName?: string | null): { code: str
     return DEFAULT_PARENT_DEPARTMENTS[key];
   }
 
-  // 4. Check by matching department_name or code prefix
+  // 4. Corporate / Admin / Cash Counter checks BEFORE product word matches
+  if (
+    hasWord('ACCOUNT|ACCOUNTS|ADMIN|HR|IT') ||
+    upper.includes('IT ADMIN')
+  ) {
+    return { code: 'DIV-CORP', name: 'Corporate & Administration' };
+  }
+
+  if (
+    upper.includes('CASH COUNTER') ||
+    upper.includes('BILLING') ||
+    hasWord('COUNTER|CASH|DELIVERY|DELIEVRY|PARCEL|DRIVER|VALLET|VALET|BARCODE|INVENTORY|ALTERATION|HOUSEKEEPING')
+  ) {
+    return { code: 'DIV-OPS', name: 'Store Operations & Front Desk' };
+  }
+
+  // 5. Check by matching exact word in department_name or code
   for (const [code, val] of Object.entries(DEFAULT_PARENT_DEPARTMENTS)) {
-    if (upper === code || upper.includes(code.replace('DEP-', ''))) {
+    const token = code.replace('DEP-', '');
+    if (upper === code || (token.length >= 2 && hasWord(token))) {
       return val;
     }
   }
 
-  // Fallback heuristic
-  if (upper.includes('CC') || upper.includes('CHANIYA')) {
-    return { code: 'DIV-CC', name: 'Chaniya Choli (CC) Division' };
-  }
-  if (upper.includes('SKD') || upper.includes('SALWAR')) {
+  // 6. Product division word-boundary heuristics
+  if (hasWord('SKD|SALWAR')) {
     return { code: 'DIV-SKD', name: 'Salwar Kameez Dupatta (SKD) Division' };
   }
-  if (upper.includes('MEN')) {
+  if (hasWord("MENS?|MEN'?S")) {
     return { code: 'DIV-MEN', name: "Men's Wear Division" };
   }
-  if (upper.includes('SAREE') || upper.includes('WESTERN') || upper.includes('KIDS') || upper.includes('PURSE')) {
+  if (hasWord('SAREES?|WESTERN|KIDS|PURSE')) {
     return { code: 'DIV-RETAIL', name: 'Retail Apparel & Showroom Floors' };
-  }
-  if (upper.includes('ACCOUNT') || upper.includes('ADMIN') || upper.includes('HR') || upper.includes('IT')) {
-    return { code: 'DIV-CORP', name: 'Corporate & Administration' };
   }
 
   return { code: 'DIV-OPS', name: 'Store Operations & Front Desk' };
+}
+
+/**
+ * Normalize legacy free-text / case-variant department labels into unified cost center names
+ * so reports never split "SKD" vs "Skd" or "Mens" vs "Men'S" into duplicate rows.
+ */
+export function normalizeCostCenterName(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return 'General Operations';
+  const low = trimmed.toLowerCase();
+  if (low === 'skd') return 'SKD';
+  if (low === 'cc') return 'CC';
+  if (low === 'dm') return 'DM';
+  if (low === 'hr') return 'HR';
+  if (low === 'it') return 'IT';
+  if (low === 'mens' || low === "men's" || low === 'men') return "Men's Wear";
+  if (low === 'saree' || low === 'sarees') return 'Saree';
+  if (low === 'delievry' || low === 'delivery') return 'Delivery';
+  if (low === 'account' || low === 'accounts') return 'Accounts';
+  if (low === 'vallet' || low === 'valet') return 'Valet';
+  if (low === 'ww') return 'Western Wear';
+  return trimmed;
 }
 
 /**
@@ -350,5 +387,28 @@ export function setDepartmentParent(deptCode: string, divisionCode: string, divi
     ...(overrides.departmentParents || {}),
     [deptCode.trim()]: { code: divisionCode.trim(), name: divisionName.trim() },
   };
+  saveStoredOverrides(overrides);
+}
+
+/**
+ * Get configured monthly spend budget caps per Parent Division (code -> INR amount).
+ */
+export function getDivisionBudgets(): Record<string, number> {
+  const overrides = getStoredOverrides();
+  return overrides.divisionBudgets || {};
+}
+
+/**
+ * Save monthly budget cap (in INR) for a Parent Division. Pass 0 or <=0 to clear cap.
+ */
+export function setDivisionBudget(divisionCode: string, monthlyCapInr: number) {
+  const overrides = getStoredOverrides();
+  const budgets = { ...(overrides.divisionBudgets || {}) };
+  if (monthlyCapInr > 0) {
+    budgets[divisionCode] = Math.round(monthlyCapInr);
+  } else {
+    delete budgets[divisionCode];
+  }
+  overrides.divisionBudgets = budgets;
   saveStoredOverrides(overrides);
 }

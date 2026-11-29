@@ -3,6 +3,7 @@ import { format, startOfWeek, startOfMonth, startOfQuarter, subDays, subMonths }
 import { useAuthStore } from '@/store/authStore';
 import { useBranchStore } from '@/store/branchStore';
 import { useVoucherStore } from '@/store/voucherStore';
+import { useUIStore } from '@/store/uiStore';
 import { useVouchers } from '@/hooks/useVouchers';
 import { erpService } from '@/lib/erpService';
 import { calculateDailyCashBalances } from '@/lib/dailyCashBalance';
@@ -12,7 +13,19 @@ import { DateRangePicker } from '@/components/ui/DateRangePicker';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { formatINR, formatCompactINR, normalizeDateToYMD, cn, triggerHaptic } from '@/lib/utils';
 import { showToast } from '@/components/ui/ToastContainer';
-import { getParentCategory, getParentDepartment } from '@/lib/hierarchyConfig';
+import {
+  getParentCategory,
+  getParentDepartment,
+  normalizeCostCenterName,
+  PARENT_DIVISIONS,
+  getDivisionBudgets,
+  setDivisionBudget,
+} from '@/lib/hierarchyConfig';
+import { SmartTable } from '@/components/ui/SmartTable';
+import {
+  CostCenterDrilldownDrawer,
+  DrilldownVoucherItem,
+} from '@/components/reports/CostCenterDrilldownDrawer';
 import {
   FileSpreadsheet,
   Download,
@@ -35,6 +48,7 @@ import {
   Tags,
   PieChart,
   HandCoins,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 type ReportTab =
@@ -105,7 +119,26 @@ export const ReportsPage: React.FC = () => {
   const [copiedCostCenters, setCopiedCostCenters] = useState(false);
   const [copiedTally, setCopiedTally] = useState(false);
   const [copiedEod, setCopiedEod] = useState(false);
+  const [copiedOwnerSummary, setCopiedOwnerSummary] = useState(false);
   const [hierarchyRevision, setHierarchyRevision] = useState(0);
+  const [isBudgetEditorOpen, setIsBudgetEditorOpen] = useState(false);
+  const [budgetDrafts, setBudgetDrafts] = useState<Record<string, string>>({});
+
+  const divisionBudgets = useMemo(() => {
+    void hierarchyRevision;
+    return getDivisionBudgets();
+  }, [hierarchyRevision]);
+  const [drilldownState, setDrilldownState] = useState<{
+    isOpen: boolean;
+    title: string;
+    subtitle: string;
+    items: DrilldownVoucherItem[];
+  }>({
+    isOpen: false,
+    title: '',
+    subtitle: '',
+    items: [],
+  });
 
   // Sync selected branch filter if topbar branch changes
   useEffect(() => {
@@ -133,24 +166,25 @@ export const ReportsPage: React.FC = () => {
     return w ? Number(w.cash_balance) || 100000 : 100000;
   }, [wallets, selectedBranchFilter]);
 
-  // Load wallet ledger, EOD till closing locks, and staff advances
+  // Load wallet ledger, EOD till closing locks, and staff advances independently
+  // so ledger math renders immediately without blocking on slower secondary tables
   const loadExtras = useCallback(async () => {
     setLoadingExtras(true);
-    try {
-      const branchToQuery = selectedBranchFilter === 'ALL' ? undefined : selectedBranchFilter;
-      const [ledgerData, locksData, advancesData] = await Promise.all([
-        erpService.getWalletLedger(branchToQuery),
-        erpService.getAllEodTillLocks(branchToQuery),
-        erpService.getStaffAdvances(branchToQuery),
-      ]);
-      setLedgerEntries(ledgerData || []);
-      setEodLocks(locksData || []);
-      setAdvances(advancesData || []);
-    } catch (err) {
-      console.warn('Error loading ledger / lock / advance data:', err);
-    } finally {
-      setLoadingExtras(false);
-    }
+    const branchToQuery = selectedBranchFilter === 'ALL' ? undefined : selectedBranchFilter;
+    const p1 = erpService
+      .getWalletLedger(branchToQuery)
+      .then((data) => setLedgerEntries(data || []))
+      .catch((err) => console.warn('Error loading ledger:', err));
+    const p2 = erpService
+      .getAllEodTillLocks(branchToQuery)
+      .then((data) => setEodLocks(data || []))
+      .catch((err) => console.warn('Error loading EOD locks:', err));
+    const p3 = erpService
+      .getStaffAdvances(branchToQuery)
+      .then((data) => setAdvances(data || []))
+      .catch((err) => console.warn('Error loading advances:', err));
+    await Promise.all([p1, p2, p3]);
+    setLoadingExtras(false);
   }, [selectedBranchFilter]);
 
   useEffect(() => {
@@ -434,11 +468,28 @@ export const ReportsPage: React.FC = () => {
     }>();
 
     let totalAllocatedSpend = 0;
+    const allAllocationItems: DrilldownVoucherItem[] = [];
 
-    const processItem = (dept: string, cat: string, payee: string, amt: number, isCash: boolean) => {
+    const processItem = (
+      voucher: import('@/types/database').ExpenseVoucher,
+      rawDept: string,
+      cat: string,
+      payee: string,
+      amt: number,
+      isCash: boolean
+    ) => {
+      const dept = normalizeCostCenterName(rawDept);
       totalAllocatedSpend += amt;
       const parentDiv = getParentDepartment(dept);
       const parentCat = getParentCategory(cat);
+
+      allAllocationItems.push({
+        voucher,
+        allocatedAmount: amt,
+        matchedDepartment: dept,
+        matchedCategory: cat,
+        matchedDivision: parentDiv.name,
+      });
 
       // 1. Division rollup
       const div = divisionMap.get(parentDiv.code) || {
@@ -513,7 +564,7 @@ export const ReportsPage: React.FC = () => {
             const cat = s.categoryName || v.category_name || 'Operational Expense';
             const payee = s.staffName ? `${s.staffName}${s.staffCode ? ` (${s.staffCode})` : ''}` : (v.recipient_name || 'Unknown');
             const amt = Number(s.amount) || 0;
-            processItem(dept, cat, payee, amt, isCash);
+            processItem(v, dept, cat, payee, amt, isCash);
           });
           return;
         }
@@ -522,7 +573,7 @@ export const ReportsPage: React.FC = () => {
         const cat = v.category_name || 'Operational Expense';
         const payee = v.recipient_name || 'Unknown';
         const amt = Number(v.total_amount) || 0;
-        processItem(dept, cat, payee, amt, isCash);
+        processItem(v, dept, cat, payee, amt, isCash);
       });
 
     // Format Departments list
@@ -605,6 +656,7 @@ export const ReportsPage: React.FC = () => {
       totalDeptsCount: departments.length,
       totalVendorsCount: vendors.length,
       top3Ratio,
+      allAllocationItems,
     };
   }, [approvedVouchers, splitsMap, hierarchyRevision]);
 
@@ -1571,7 +1623,7 @@ ${voucherXmls}
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-[#A1A1A1] font-sans mt-0.5">
-              Daily cash passbook statement and Tally Prime accounting export.
+              Auditor &amp; manager reports — daily cash, vouchers, staff advances, cost centers and Tally export.
             </p>
           </div>
 
@@ -2200,7 +2252,66 @@ ${voucherXmls}
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic();
+                    const branchLabel =
+                      selectedBranchFilter === 'ALL'
+                        ? 'All Showrooms'
+                        : getActiveBranch()?.branch_name || selectedBranchFilter;
+                    const topDepts = costCenterReportData.departments
+                      .slice(0, 3)
+                      .map((d, i) => `  ${i + 1}. ${d.name}: ${formatINR(d.amount)}`)
+                      .join('\n');
+                    const text = [
+                      `Asopalav ERP — Daily Cash & Spend Summary`,
+                      `Showroom: ${branchLabel}`,
+                      `Period: ${dateBounds.start} to ${dateBounds.end}`,
+                      ``,
+                      `Cash Opening: ${formatINR(dailyCashFlow.periodOpening)}`,
+                      `Cash Added (+): ${formatINR(dailyCashFlow.periodInflows)}`,
+                      `Cash Spent (-): ${formatINR(dailyCashFlow.periodOutflows)}`,
+                      `Closing Cash: ${formatINR(dailyCashFlow.periodClosing)}`,
+                      ``,
+                      `Total Vouchers (${approvedVouchers.length}): ${formatINR(voucherSummary.total)}`,
+                      `  Cash: ${formatINR(voucherSummary.cash)} | UPI: ${formatINR(voucherSummary.upi)}`,
+                      topDepts ? `\nTop Cost Centers:\n${topDepts}` : '',
+                    ]
+                      .filter((line) => line !== undefined)
+                      .join('\n');
+
+                    if (navigator.clipboard?.writeText) {
+                      navigator.clipboard
+                        .writeText(text)
+                        .then(() => {
+                          setCopiedOwnerSummary(true);
+                          setTimeout(() => setCopiedOwnerSummary(false), 2500);
+                          showToast({
+                            type: 'success',
+                            title: 'Owner Summary Copied',
+                            message: 'Ready to paste directly into WhatsApp.',
+                          });
+                        })
+                        .catch(() => {});
+                    }
+                  }}
+                  className="h-8.5 px-3 py-1.5 rounded-[6px] border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-[#3ecf8e] text-xs font-medium font-sans flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
+                  title="Copy formatted WhatsApp-ready summary for owners"
+                >
+                  {copiedOwnerSummary ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-[#3ecf8e]" />
+                      <span>Copied Summary</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Owner Summary</span>
+                    </>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={handleCopyDailyCash}
@@ -2230,78 +2341,150 @@ ${voucherXmls}
               </div>
             </div>
 
-            {/* Daily Statement Table */}
-            <div className="rounded-[12px] bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424] shadow-2xs overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-[#242424] bg-slate-50/80 dark:bg-[#161618] text-[11px] font-mono uppercase text-slate-500 dark:text-[#707070]">
-                      <th className="py-2.5 px-3 font-semibold">Date</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Opening Cash (₹)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Cash Added (+) (₹)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Cash Spent (-) (₹)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Net Change (₹)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Closing Cash (₹)</th>
-                      <th className="py-2.5 px-3 font-semibold text-center">Entries</th>
-                      <th className="py-2.5 px-3 font-semibold text-center">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-[#202020] font-sans">
-                    {dailyCashFlow.days.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="py-8 text-center text-slate-400 dark:text-[#707070]">
-                          No cash ledger transactions found for the selected date range.
-                        </td>
-                      </tr>
-                    ) : (
-                      dailyCashFlow.days.map((d) => (
-                        <tr
-                          key={d.date}
-                          className="hover:bg-slate-50/60 dark:hover:bg-[#1c1c1f] transition-colors"
-                        >
-                          <td className="py-2 px-3 font-mono text-[11px] font-medium text-slate-800 dark:text-[#EDEDED] whitespace-nowrap">
-                            {d.displayDate}
-                          </td>
-                          <td className="py-2 px-3 font-mono tabular-nums text-right text-slate-800 dark:text-zinc-200 whitespace-nowrap">
-                            {formatINR(d.opening)}
-                          </td>
-                          <td className="py-2 px-3 font-mono tabular-nums text-right font-medium text-emerald-600 dark:text-[#3ecf8e] whitespace-nowrap">
-                            {d.inflow > 0 ? `+${formatINR(d.inflow)}` : '-'}
-                          </td>
-                          <td className="py-2 px-3 font-mono tabular-nums text-right font-medium text-rose-600 dark:text-rose-400 whitespace-nowrap">
-                            {d.outflow > 0 ? `-${formatINR(d.outflow)}` : '-'}
-                          </td>
-                          <td className="py-2 px-3 font-mono tabular-nums text-right font-medium whitespace-nowrap">
-                            <span
-                              className={
-                                d.net > 0
-                                  ? 'text-emerald-600 dark:text-[#3ecf8e]'
-                                  : d.net < 0
-                                  ? 'text-rose-600 dark:text-rose-400'
-                                  : 'text-slate-400'
-                              }
-                            >
-                              {d.net > 0 ? `+${formatINR(d.net)}` : d.net < 0 ? formatINR(d.net) : '₹0'}
-                            </span>
-                          </td>
-                          <td className="py-2 px-3 font-mono tabular-nums text-right font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                            {formatINR(d.closing)}
-                          </td>
-                          <td className="py-2 px-3 font-mono text-center text-slate-500 whitespace-nowrap">
-                            {d.count}
-                          </td>
-                          <td className="py-2 px-3 text-center whitespace-nowrap">
-                            <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-mono bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/20 font-medium">
-                              Balanced
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            {/* Daily Statement SmartTable */}
+            <SmartTable
+              data={dailyCashFlow.days}
+              rowKey={(d) => d.date}
+              searchPlaceholder="Filter dates (e.g. Nov 18, 2026-11)..."
+              searchText={(d) => `${d.date} ${d.displayDate}`}
+              defaultPageSize={15}
+              exportFilename={`daily_cash_statement_${dateBounds.start}.csv`}
+              emptyMessage="No cash ledger transactions found for the selected date range."
+              filterGroups={[
+                {
+                  label: 'Activity',
+                  options: [
+                    { key: 'ALL', label: 'All Days', predicate: () => true },
+                    { key: 'ADDED', label: 'With Cash Added', predicate: (d) => d.inflow > 0 },
+                    { key: 'SPENT', label: 'With Cash Spent', predicate: (d) => d.outflow > 0 },
+                    { key: 'NET_POS', label: 'Net Positive', predicate: (d) => d.net > 0 },
+                    { key: 'NET_NEG', label: 'Net Negative', predicate: (d) => d.net < 0 },
+                  ],
+                },
+              ]}
+              computeSubtotal={(rows) => {
+                const inflow = rows.reduce((s, d) => s + d.inflow, 0);
+                const outflow = rows.reduce((s, d) => s + d.outflow, 0);
+                const net = inflow - outflow;
+                const entries = rows.reduce((s, d) => s + d.count, 0);
+                return {
+                  label: `${rows.length} Days (${entries} Entries)`,
+                  primaryValue: `${net >= 0 ? '+' : '-'}${formatINR(Math.abs(net))}`,
+                  secondaryItems: [
+                    { label: 'Added (+)', value: `+${formatINR(inflow)}`, tone: 'emerald' },
+                    { label: 'Spent (-)', value: `-${formatINR(outflow)}`, tone: 'rose' },
+                  ],
+                };
+              }}
+              columns={[
+                {
+                  key: 'date',
+                  label: 'Date',
+                  sortable: true,
+                  sortValue: (d) => d.date,
+                  exportValue: (d) => d.displayDate,
+                  render: (d) => (
+                    <span className="font-mono text-[11px] font-medium text-slate-800 dark:text-[#EDEDED] whitespace-nowrap">
+                      {d.displayDate}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'opening',
+                  label: 'Opening Cash (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (d) => d.opening,
+                  exportValue: (d) => d.opening,
+                  render: (d) => (
+                    <span className="font-mono tabular-nums text-slate-800 dark:text-zinc-200 whitespace-nowrap">
+                      {formatINR(d.opening)}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'inflow',
+                  label: 'Cash Added (+) (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (d) => d.inflow,
+                  exportValue: (d) => d.inflow,
+                  render: (d) => (
+                    <span className="font-mono tabular-nums font-medium text-emerald-600 dark:text-[#3ecf8e] whitespace-nowrap">
+                      {d.inflow > 0 ? `+${formatINR(d.inflow)}` : '-'}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'outflow',
+                  label: 'Cash Spent (-) (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (d) => d.outflow,
+                  exportValue: (d) => d.outflow,
+                  render: (d) => (
+                    <span className="font-mono tabular-nums font-medium text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                      {d.outflow > 0 ? `-${formatINR(d.outflow)}` : '-'}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'net',
+                  label: 'Net Change (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (d) => d.net,
+                  exportValue: (d) => d.net,
+                  render: (d) => (
+                    <span
+                      className={cn(
+                        'font-mono tabular-nums font-medium whitespace-nowrap',
+                        d.net > 0
+                          ? 'text-emerald-600 dark:text-[#3ecf8e]'
+                          : d.net < 0
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-slate-400'
+                      )}
+                    >
+                      {d.net > 0 ? `+${formatINR(d.net)}` : d.net < 0 ? formatINR(d.net) : '₹0'}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'closing',
+                  label: 'Closing Cash (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (d) => d.closing,
+                  exportValue: (d) => d.closing,
+                  render: (d) => (
+                    <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                      {formatINR(d.closing)}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'entries',
+                  label: 'Entries',
+                  align: 'center',
+                  sortable: true,
+                  sortValue: (d) => d.count,
+                  exportValue: (d) => d.count,
+                  render: (d) => <span className="font-mono text-slate-500">{d.count}</span>,
+                },
+                {
+                  key: 'status',
+                  label: 'Status',
+                  align: 'center',
+                  exportValue: () => 'Balanced',
+                  render: () => (
+                    <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-mono bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/20 font-medium">
+                      Balanced
+                    </span>
+                  ),
+                },
+              ]}
+            />
           </div>
         )}
 
@@ -2351,104 +2534,215 @@ ${voucherXmls}
               </div>
             </div>
 
-            {/* Vouchers Table */}
-            <div className="rounded-[12px] bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424] shadow-2xs overflow-hidden">
-              <div className="overflow-x-auto max-h-[620px] overflow-y-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-[#161618]/95 backdrop-blur-xs border-b border-slate-200 dark:border-[#242424] text-[11px] font-mono uppercase text-slate-500 dark:text-[#707070]">
-                    <tr>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Voucher #</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Date</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Showroom</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Category &amp; Parent</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Department / Cost Center</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Payee / Recipient</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Bill / Ref #</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Mode</th>
-                      <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">Gross (₹)</th>
-                      <th className="py-2.5 px-3 font-semibold text-center whitespace-nowrap">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-[#202020] font-sans">
-                    {approvedVouchers.length === 0 ? (
-                      <tr>
-                        <td colSpan={10} className="py-8 text-center text-slate-400 dark:text-[#707070]">
-                          No approved expense vouchers found matching the active filter criteria.
-                        </td>
-                      </tr>
-                    ) : (
-                      approvedVouchers.map((v) => {
-                        const vDate = v.payment_date ? v.payment_date.slice(0, 10) : '';
-                        const bCode = v.branch_code || (v.branch_id ? v.branch_id.replace(/^Aellp-/, '') : 'ASI');
-                        const cat = v.category_name || 'General Expense';
-                        const parentCat = getParentCategory(cat);
-                        const dept = v.department_name || 'General Operations';
-                        const payee = v.recipient_name || '-';
-                        const bill = v.bill_number || '-';
-                        const mode = v.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI';
-                        const amt = Number(v.total_amount) || 0;
-
-                        return (
-                          <tr
-                            key={v.id}
-                            className="hover:bg-slate-50/60 dark:hover:bg-[#1c1c1f] transition-colors"
-                          >
-                            <td className="py-2 px-3 font-mono text-[11px] font-medium text-slate-900 dark:text-[#EDEDED] whitespace-nowrap">
-                              {v.voucher_number || '-'}
-                            </td>
-                            <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">
-                              {vDate}
-                            </td>
-                            <td className="py-2 px-3 whitespace-nowrap">
-                              <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono bg-slate-100 dark:bg-[#202024] text-slate-700 dark:text-[#EDEDED] border border-slate-200 dark:border-[#2e2e32] font-semibold">
-                                {bCode}
-                              </span>
-                            </td>
-                            <td className="py-2 px-3 whitespace-nowrap">
-                              <div className="flex flex-col">
-                                <span className="font-medium text-slate-900 dark:text-zinc-100">{cat}</span>
-                                <span className="text-[10px] text-emerald-600 dark:text-[#3ecf8e] font-medium">
-                                  {parentCat}
-                                </span>
-                              </div>
-                            </td>
-                            <td className="py-2 px-3 text-slate-700 dark:text-[#A1A1A1] whitespace-nowrap text-xs">
-                              {dept}
-                            </td>
-                            <td className="py-2 px-3 text-slate-800 dark:text-[#EDEDED] font-medium whitespace-nowrap">
-                              {payee}
-                            </td>
-                            <td className="py-2 px-3 font-mono text-[11px] text-slate-500 dark:text-[#888888] whitespace-nowrap">
-                              {bill}
-                            </td>
-                            <td className="py-2 px-3 whitespace-nowrap">
-                              <span
-                                className={cn(
-                                  'px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono font-medium',
-                                  mode === 'Cash'
-                                    ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20'
-                                    : 'bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/20'
-                                )}
-                              >
-                                {mode}
-                              </span>
-                            </td>
-                            <td className="py-2 px-3 font-mono tabular-nums text-right font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                              {formatINR(amt)}
-                            </td>
-                            <td className="py-2 px-3 text-center whitespace-nowrap">
-                              <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-mono bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/20 font-medium">
-                                Approved
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            {/* Vouchers SmartTable */}
+            <SmartTable
+              data={approvedVouchers}
+              rowKey={(v) => v.id}
+              searchPlaceholder="Search voucher #, category, department, payee, bill #..."
+              searchText={(v) => {
+                const cat = v.category_name || 'General Expense';
+                return `${v.voucher_number || ''} ${v.payment_date || ''} ${v.branch_code || ''} ${cat} ${getParentCategory(cat)} ${v.department_name || ''} ${v.recipient_name || ''} ${v.bill_number || ''}`;
+              }}
+              defaultPageSize={15}
+              exportFilename={`vouchers_register_${dateBounds.start}.csv`}
+              emptyMessage="No approved expense vouchers found matching the active filter criteria."
+              onRowClick={(v) => useUIStore.getState().openDrawer(v)}
+              filterGroups={[
+                {
+                  label: 'Mode',
+                  options: [
+                    { key: 'ALL', label: 'All Modes', predicate: () => true },
+                    { key: 'CASH', label: 'Cash', predicate: (v) => v.payment_method === 'Physical_Cash' },
+                    { key: 'UPI', label: 'UPI', predicate: (v) => v.payment_method !== 'Physical_Cash' },
+                  ],
+                },
+                {
+                  label: 'Audit Proof',
+                  options: [
+                    {
+                      key: 'MISSING_500',
+                      label: 'Missing Bill (>₹500)',
+                      predicate: (v) =>
+                        (Number(v.total_amount) || 0) > 500 &&
+                        (!Array.isArray(v.bill_photo_urls) || v.bill_photo_urls.length === 0),
+                    },
+                    {
+                      key: 'MISSING_ALL',
+                      label: 'No Bill Photo',
+                      predicate: (v) =>
+                        !Array.isArray(v.bill_photo_urls) || v.bill_photo_urls.length === 0,
+                    },
+                    {
+                      key: 'GST_ONLY',
+                      label: 'GST Invoices',
+                      predicate: (v) => Boolean(v.is_gst_invoice || v.vendor_gstin),
+                    },
+                  ],
+                },
+              ]}
+              computeSubtotal={(rows) => {
+                let cash = 0;
+                let upi = 0;
+                rows.forEach((v) => {
+                  const amt = Number(v.total_amount) || 0;
+                  if (v.payment_method === 'Physical_Cash') cash += amt;
+                  else upi += amt;
+                });
+                return {
+                  label: `Filtered Subtotal (${rows.length} Vouchers)`,
+                  primaryValue: formatINR(cash + upi),
+                  secondaryItems: [
+                    { label: 'Cash', value: formatINR(cash), tone: 'amber' },
+                    { label: 'UPI', value: formatINR(upi), tone: 'sky' },
+                  ],
+                };
+              }}
+              columns={[
+                {
+                  key: 'voucher_number',
+                  label: 'Voucher #',
+                  sortable: true,
+                  sortValue: (v) => v.voucher_number || '',
+                  exportValue: (v) => v.voucher_number || '-',
+                  render: (v) => (
+                    <span className="font-mono text-[11px] font-medium text-slate-900 dark:text-[#EDEDED] whitespace-nowrap">
+                      {v.voucher_number || '-'}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'date',
+                  label: 'Date',
+                  sortable: true,
+                  sortValue: (v) => v.payment_date || '',
+                  exportValue: (v) => (v.payment_date ? v.payment_date.slice(0, 10) : ''),
+                  render: (v) => (
+                    <span className="font-mono text-[11px] text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">
+                      {v.payment_date ? v.payment_date.slice(0, 10) : ''}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'branch',
+                  label: 'Showroom',
+                  sortable: true,
+                  sortValue: (v) => v.branch_code || v.branch_id || '',
+                  exportValue: (v) => v.branch_code || (v.branch_id ? v.branch_id.replace(/^Aellp-/, '') : 'ASI'),
+                  render: (v) => {
+                    const bCode = v.branch_code || (v.branch_id ? v.branch_id.replace(/^Aellp-/, '') : 'ASI');
+                    return (
+                      <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono bg-slate-100 dark:bg-[#202024] text-slate-700 dark:text-[#EDEDED] border border-slate-200 dark:border-[#2e2e32] font-semibold">
+                        {bCode}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: 'category',
+                  label: 'Category & Parent',
+                  sortable: true,
+                  sortValue: (v) => v.category_name || '',
+                  exportValue: (v) => {
+                    const cat = v.category_name || 'General Expense';
+                    return `${cat} (${getParentCategory(cat)})`;
+                  },
+                  render: (v) => {
+                    const cat = v.category_name || 'General Expense';
+                    return (
+                      <div className="flex flex-col whitespace-nowrap">
+                        <span className="font-medium text-slate-900 dark:text-zinc-100">{cat}</span>
+                        <span className="text-[10px] text-emerald-600 dark:text-[#3ecf8e] font-medium">
+                          {getParentCategory(cat)}
+                        </span>
+                      </div>
+                    );
+                  },
+                },
+                {
+                  key: 'department',
+                  label: 'Department / Cost Center',
+                  sortable: true,
+                  sortValue: (v) => normalizeCostCenterName(v.department_name || 'General Operations'),
+                  exportValue: (v) => normalizeCostCenterName(v.department_name || 'General Operations'),
+                  render: (v) => (
+                    <span className="text-slate-700 dark:text-[#A1A1A1] whitespace-nowrap text-xs">
+                      {normalizeCostCenterName(v.department_name || 'General Operations')}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'payee',
+                  label: 'Payee / Recipient',
+                  sortable: true,
+                  sortValue: (v) => v.recipient_name || '',
+                  exportValue: (v) => v.recipient_name || '-',
+                  render: (v) => (
+                    <span className="text-slate-800 dark:text-[#EDEDED] font-medium whitespace-nowrap">
+                      {v.recipient_name || '-'}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'bill_number',
+                  label: 'Bill / Ref #',
+                  defaultHidden: true,
+                  sortable: true,
+                  sortValue: (v) => v.bill_number || '',
+                  exportValue: (v) => v.bill_number || '-',
+                  render: (v) => (
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-[#888888] whitespace-nowrap">
+                      {v.bill_number || '-'}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'mode',
+                  label: 'Mode',
+                  sortable: true,
+                  sortValue: (v) => (v.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI'),
+                  exportValue: (v) => (v.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI'),
+                  render: (v) => {
+                    const mode = v.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI';
+                    return (
+                      <span
+                        className={cn(
+                          'px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono font-medium',
+                          mode === 'Cash'
+                            ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20'
+                            : 'bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/20'
+                        )}
+                      >
+                        {mode}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: 'amount',
+                  label: 'Gross (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (v) => Number(v.total_amount) || 0,
+                  exportValue: (v) => Number(v.total_amount) || 0,
+                  render: (v) => (
+                    <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                      {formatINR(Number(v.total_amount) || 0)}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'status',
+                  label: 'Status',
+                  align: 'center',
+                  exportValue: () => 'Approved',
+                  render: () => (
+                    <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-mono bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/20 font-medium">
+                      Approved
+                    </span>
+                  ),
+                },
+              ]}
+            />
           </div>
         )}
 
@@ -2497,6 +2791,75 @@ ${voucherXmls}
                 </button>
               </div>
             </div>
+
+            {/* Optional Monthly Division Budget Caps Editor */}
+            {isBudgetEditorOpen && (
+              <div className="rounded-[12px] p-4 bg-white dark:bg-[#161618] border border-emerald-500/30 shadow-xs space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-[#242428]">
+                  <div>
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-white uppercase">
+                      Division Monthly Spend Caps (INR)
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-[#888888]">
+                      Leave blank or 0 to remove a cap. Divisions warn in amber at 85% and red above 100%.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsBudgetEditorOpen(false)}
+                      className="px-3 py-1 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] text-xs text-slate-600 dark:text-[#A1A1A1] hover:bg-slate-100 dark:hover:bg-[#222] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        PARENT_DIVISIONS.forEach((pd) => {
+                          const val = Number(budgetDrafts[pd.code] || 0);
+                          setDivisionBudget(pd.code, isNaN(val) ? 0 : val);
+                        });
+                        setIsBudgetEditorOpen(false);
+                        showToast({
+                          type: 'success',
+                          title: 'Division Budgets Saved',
+                          message: 'Updated budget caps and utilization bars.',
+                        });
+                      }}
+                      className="px-3 py-1 rounded-[6px] bg-[#3ecf8e] hover:bg-[#24b47e] text-[#171717] text-xs font-semibold cursor-pointer"
+                    >
+                      Save Caps
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {PARENT_DIVISIONS.map((pd) => (
+                    <div
+                      key={pd.code}
+                      className="p-2.5 rounded-[8px] bg-slate-50 dark:bg-[#121214] border border-slate-200 dark:border-[#242428] flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-slate-900 dark:text-white truncate">{pd.name}</div>
+                        <div className="text-[10px] font-mono text-slate-400">{pd.code}</div>
+                      </div>
+                      <div className="relative w-28 shrink-0">
+                        <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[11px] font-mono text-slate-400">₹</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={budgetDrafts[pd.code] ?? ''}
+                          onChange={(e) =>
+                            setBudgetDrafts((prev) => ({ ...prev, [pd.code]: e.target.value }))
+                          }
+                          placeholder="No cap"
+                          className="w-full h-8 pl-5 pr-2 rounded-[6px] bg-white dark:bg-[#1a1a1d] border border-slate-200 dark:border-[#2e2e32] text-xs font-mono text-right text-slate-900 dark:text-white focus:outline-none focus:border-[#3ecf8e]"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* 4 Summary Telemetry Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -2549,103 +2912,177 @@ ${voucherXmls}
               </div>
             </div>
 
-            {/* Advances Table */}
-            <div className="rounded-[12px] bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424] shadow-2xs overflow-hidden">
-              <div className="overflow-x-auto max-h-[620px] overflow-y-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-[#161618]/95 backdrop-blur-xs border-b border-slate-200 dark:border-[#242424] text-[11px] font-mono uppercase text-slate-500 dark:text-[#707070]">
-                    <tr>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Staff Member</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Department</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Staff Code</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Showroom</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Receipt / Ref #</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Disbursal Date</th>
-                      <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">Advance (₹)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">Settled (₹)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right whitespace-nowrap">Balance Due (₹)</th>
-                      <th className="py-2.5 px-3 font-semibold whitespace-nowrap">Deduction Month</th>
-                      <th className="py-2.5 px-3 font-semibold text-center whitespace-nowrap">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-[#202020] font-sans">
-                    {filteredAdvances.length === 0 ? (
-                      <tr>
-                        <td colSpan={11} className="py-8 text-center text-slate-400 dark:text-[#707070]">
-                          No staff advances or salary deductions found for the selected period.
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredAdvances.map((adv) => {
-                        const bCode = adv.branch_code || (adv.branch_id ? adv.branch_id.replace(/^Aellp-/, '') : 'ASI');
-                        const settledAmt = (Number(adv.bills_submitted_amount) || 0) + (Number(adv.cash_returned_amount) || 0);
-                        const dueAmt = Number(adv.unsettled_balance) || 0;
-
-                        return (
-                          <tr
-                            key={adv.id}
-                            className="hover:bg-slate-50/60 dark:hover:bg-[#1c1c1f] transition-colors"
-                          >
-                            <td className="py-2 px-3 font-medium text-slate-900 dark:text-[#EDEDED] whitespace-nowrap">
-                              {adv.staff_name}
-                            </td>
-                            <td className="py-2 px-3 text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap text-xs">
-                              {adv.department_name || 'General Operations'}
-                            </td>
-                            <td className="py-2 px-3 font-mono text-[11px] text-slate-700 dark:text-[#EDEDED] whitespace-nowrap">
-                              {adv.staff_code}
-                            </td>
-                            <td className="py-2 px-3 whitespace-nowrap">
-                              <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono bg-slate-100 dark:bg-[#202024] text-slate-700 dark:text-[#EDEDED] border border-slate-200 dark:border-[#2e2e32] font-semibold">
-                                {bCode}
-                              </span>
-                            </td>
-                            <td className="py-2 px-3 font-mono text-[11px] text-slate-800 dark:text-[#EDEDED] whitespace-nowrap">
-                              {adv.receipt_number}
-                            </td>
-                            <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">
-                              {adv.advance_date}
-                            </td>
-                            <td className="py-2 px-3 font-mono tabular-nums text-right font-medium text-slate-900 dark:text-white whitespace-nowrap">
-                              {formatINR(adv.advance_amount)}
-                            </td>
-                            <td className="py-2 px-3 font-mono tabular-nums text-right font-medium text-emerald-600 dark:text-[#3ecf8e] whitespace-nowrap">
-                              {settledAmt > 0 ? formatINR(settledAmt) : '-'}
-                            </td>
-                            <td className="py-2 px-3 font-mono tabular-nums text-right font-semibold whitespace-nowrap">
-                              <span
-                                className={
-                                  dueAmt > 0
-                                    ? 'text-rose-600 dark:text-rose-400 font-bold'
-                                    : 'text-emerald-600 dark:text-[#3ecf8e]'
-                                }
-                              >
-                                {dueAmt > 0 ? formatINR(dueAmt) : '₹0'}
-                              </span>
-                            </td>
-                            <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">
-                              {adv.salary_deduction_month || format(new Date(), 'MMMM yyyy')}
-                            </td>
-                            <td className="py-2 px-3 text-center whitespace-nowrap">
-                              <span
-                                className={cn(
-                                  'px-2 py-0.5 rounded-[4px] text-[10px] font-mono font-medium',
-                                  dueAmt === 0
-                                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/20'
-                                    : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20'
-                                )}
-                              >
-                                {dueAmt === 0 ? 'Settled' : 'Deduction Pending'}
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            {/* Advances SmartTable */}
+            <SmartTable
+              data={filteredAdvances}
+              rowKey={(adv) => adv.id}
+              searchPlaceholder="Search staff member, department, staff code, receipt #..."
+              searchText={(adv) =>
+                `${adv.staff_name || ''} ${adv.department_name || ''} ${adv.staff_code || ''} ${adv.receipt_number || ''} ${adv.branch_code || ''}`
+              }
+              defaultPageSize={15}
+              exportFilename={`staff_advances_${dateBounds.start}.csv`}
+              emptyMessage="No staff advances or salary deductions found for the selected period."
+              filterGroups={[
+                {
+                  label: 'Settlement',
+                  options: [
+                    { key: 'ALL', label: 'All Records', predicate: () => true },
+                    { key: 'PENDING', label: 'Deduction Pending', predicate: (a) => (Number(a.unsettled_balance) || 0) > 0 },
+                    { key: 'SETTLED', label: 'Settled', predicate: (a) => (Number(a.unsettled_balance) || 0) === 0 },
+                  ],
+                },
+              ]}
+              computeSubtotal={(rows) => {
+                const totalDisb = rows.reduce((s, a) => s + (Number(a.advance_amount) || 0), 0);
+                const totalSettled = rows.reduce(
+                  (s, a) => s + (Number(a.bills_submitted_amount) || 0) + (Number(a.cash_returned_amount) || 0),
+                  0
+                );
+                const totalDue = rows.reduce((s, a) => s + (Number(a.unsettled_balance) || 0), 0);
+                return {
+                  label: `Filtered Subtotal (${rows.length} Records)`,
+                  primaryValue: formatINR(totalDue),
+                  secondaryItems: [
+                    { label: 'Disbursed', value: formatINR(totalDisb), tone: 'neutral' },
+                    { label: 'Settled', value: formatINR(totalSettled), tone: 'emerald' },
+                  ],
+                };
+              }}
+              columns={[
+                {
+                  key: 'staff_name',
+                  label: 'Staff Member',
+                  sortable: true,
+                  sortValue: (a) => a.staff_name || '',
+                  exportValue: (a) => a.staff_name || '-',
+                  render: (a) => <span className="font-medium text-slate-900 dark:text-[#EDEDED] whitespace-nowrap">{a.staff_name}</span>,
+                },
+                {
+                  key: 'department',
+                  label: 'Department',
+                  sortable: true,
+                  sortValue: (a) => normalizeCostCenterName(a.department_name || 'General Operations'),
+                  exportValue: (a) => normalizeCostCenterName(a.department_name || 'General Operations'),
+                  render: (a) => (
+                    <span className="text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap text-xs">
+                      {normalizeCostCenterName(a.department_name || 'General Operations')}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'staff_code',
+                  label: 'Staff Code',
+                  sortable: true,
+                  sortValue: (a) => a.staff_code || '',
+                  exportValue: (a) => a.staff_code || '-',
+                  render: (a) => <span className="font-mono text-[11px] text-slate-700 dark:text-[#EDEDED] whitespace-nowrap">{a.staff_code}</span>,
+                },
+                {
+                  key: 'branch',
+                  label: 'Showroom',
+                  sortable: true,
+                  sortValue: (a) => a.branch_code || a.branch_id || '',
+                  exportValue: (a) => a.branch_code || (a.branch_id ? a.branch_id.replace(/^Aellp-/, '') : 'ASI'),
+                  render: (a) => {
+                    const bCode = a.branch_code || (a.branch_id ? a.branch_id.replace(/^Aellp-/, '') : 'ASI');
+                    return (
+                      <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono bg-slate-100 dark:bg-[#202024] text-slate-700 dark:text-[#EDEDED] border border-slate-200 dark:border-[#2e2e32] font-semibold">
+                        {bCode}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: 'receipt_number',
+                  label: 'Receipt / Ref #',
+                  defaultHidden: true,
+                  sortable: true,
+                  sortValue: (a) => a.receipt_number || '',
+                  exportValue: (a) => a.receipt_number || '-',
+                  render: (a) => <span className="font-mono text-[11px] text-slate-800 dark:text-[#EDEDED] whitespace-nowrap">{a.receipt_number}</span>,
+                },
+                {
+                  key: 'advance_date',
+                  label: 'Disbursal Date',
+                  sortable: true,
+                  sortValue: (a) => a.advance_date || '',
+                  exportValue: (a) => a.advance_date || '',
+                  render: (a) => <span className="font-mono text-[11px] text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">{a.advance_date}</span>,
+                },
+                {
+                  key: 'advance_amount',
+                  label: 'Advance (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (a) => Number(a.advance_amount) || 0,
+                  exportValue: (a) => Number(a.advance_amount) || 0,
+                  render: (a) => <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-white whitespace-nowrap">{formatINR(a.advance_amount)}</span>,
+                },
+                {
+                  key: 'settled',
+                  label: 'Settled (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (a) => (Number(a.bills_submitted_amount) || 0) + (Number(a.cash_returned_amount) || 0),
+                  exportValue: (a) => (Number(a.bills_submitted_amount) || 0) + (Number(a.cash_returned_amount) || 0),
+                  render: (a) => {
+                    const settledAmt = (Number(a.bills_submitted_amount) || 0) + (Number(a.cash_returned_amount) || 0);
+                    return (
+                      <span className="font-mono tabular-nums font-medium text-emerald-600 dark:text-[#3ecf8e] whitespace-nowrap">
+                        {settledAmt > 0 ? formatINR(settledAmt) : '-'}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: 'balance_due',
+                  label: 'Balance Due (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (a) => Number(a.unsettled_balance) || 0,
+                  exportValue: (a) => Number(a.unsettled_balance) || 0,
+                  render: (a) => {
+                    const dueAmt = Number(a.unsettled_balance) || 0;
+                    return (
+                      <span className={cn('font-mono tabular-nums font-semibold whitespace-nowrap', dueAmt > 0 ? 'text-rose-600 dark:text-rose-400 font-bold' : 'text-emerald-600 dark:text-[#3ecf8e]')}>
+                        {dueAmt > 0 ? formatINR(dueAmt) : '₹0'}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: 'deduction_month',
+                  label: 'Deduction Month',
+                  defaultHidden: true,
+                  sortable: true,
+                  sortValue: (a) => a.salary_deduction_month || '',
+                  exportValue: (a) => a.salary_deduction_month || format(new Date(), 'MMMM yyyy'),
+                  render: (a) => <span className="font-mono text-[11px] text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">{a.salary_deduction_month || format(new Date(), 'MMMM yyyy')}</span>,
+                },
+                {
+                  key: 'status',
+                  label: 'Status',
+                  align: 'center',
+                  exportValue: (a) => ((Number(a.unsettled_balance) || 0) === 0 ? 'Settled' : 'Deduction Pending'),
+                  render: (a) => {
+                    const dueAmt = Number(a.unsettled_balance) || 0;
+                    return (
+                      <span
+                        className={cn(
+                          'px-2 py-0.5 rounded-[4px] text-[10px] font-mono font-medium',
+                          dueAmt === 0
+                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/20'
+                            : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20'
+                        )}
+                      >
+                        {dueAmt === 0 ? 'Settled' : 'Deduction Pending'}
+                      </span>
+                    );
+                  },
+                },
+              ]}
+            />
           </div>
         )}
 
@@ -2666,7 +3103,31 @@ ${voucherXmls}
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic();
+                    if (!isBudgetEditorOpen) {
+                      const nextDrafts: Record<string, string> = {};
+                      PARENT_DIVISIONS.forEach((pd) => {
+                        nextDrafts[pd.code] = divisionBudgets[pd.code] ? String(divisionBudgets[pd.code]) : '';
+                      });
+                      setBudgetDrafts(nextDrafts);
+                    }
+                    setIsBudgetEditorOpen((v) => !v);
+                  }}
+                  className={cn(
+                    'h-8.5 px-3 py-1.5 rounded-[6px] border text-xs font-medium font-sans flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs',
+                    isBudgetEditorOpen
+                      ? 'border-[#3ecf8e] bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e]'
+                      : 'border-slate-200 dark:border-[#2e2e2e] bg-slate-50 dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222] text-slate-700 dark:text-[#A1A1A1] hover:text-slate-900 dark:hover:text-[#EDEDED]'
+                  )}
+                  title="Set optional monthly spend budget caps per division"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#3ecf8e]" />
+                  <span>Division Budgets</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleCopyCostCenters}
@@ -2695,6 +3156,75 @@ ${voucherXmls}
                 </button>
               </div>
             </div>
+
+            {/* Optional Monthly Division Budget Caps Editor */}
+            {isBudgetEditorOpen && (
+              <div className="rounded-[12px] p-4 bg-white dark:bg-[#161618] border border-emerald-500/30 shadow-xs space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-[#242428]">
+                  <div>
+                    <h3 className="text-xs font-semibold text-slate-900 dark:text-white uppercase">
+                      Division Monthly Spend Caps (INR)
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-[#888888]">
+                      Leave blank or 0 to remove a cap. Divisions warn in amber at 85% and red above 100%.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsBudgetEditorOpen(false)}
+                      className="px-3 py-1 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] text-xs text-slate-600 dark:text-[#A1A1A1] hover:bg-slate-100 dark:hover:bg-[#222] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        PARENT_DIVISIONS.forEach((pd) => {
+                          const val = Number(budgetDrafts[pd.code] || 0);
+                          setDivisionBudget(pd.code, isNaN(val) ? 0 : val);
+                        });
+                        setIsBudgetEditorOpen(false);
+                        showToast({
+                          type: 'success',
+                          title: 'Division Budgets Saved',
+                          message: 'Updated budget caps and utilization bars.',
+                        });
+                      }}
+                      className="px-3 py-1 rounded-[6px] bg-[#3ecf8e] hover:bg-[#24b47e] text-[#171717] text-xs font-semibold cursor-pointer"
+                    >
+                      Save Caps
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {PARENT_DIVISIONS.map((pd) => (
+                    <div
+                      key={pd.code}
+                      className="p-2.5 rounded-[8px] bg-slate-50 dark:bg-[#121214] border border-slate-200 dark:border-[#242428] flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-slate-900 dark:text-white truncate">{pd.name}</div>
+                        <div className="text-[10px] font-mono text-slate-400">{pd.code}</div>
+                      </div>
+                      <div className="relative w-28 shrink-0">
+                        <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[11px] font-mono text-slate-400">₹</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={budgetDrafts[pd.code] ?? ''}
+                          onChange={(e) =>
+                            setBudgetDrafts((prev) => ({ ...prev, [pd.code]: e.target.value }))
+                          }
+                          placeholder="No cap"
+                          className="w-full h-8 pl-5 pr-2 rounded-[6px] bg-white dark:bg-[#1a1a1d] border border-slate-200 dark:border-[#2e2e32] text-xs font-mono text-right text-slate-900 dark:text-white focus:outline-none focus:border-[#3ecf8e]"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* 4 Summary Telemetry Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -2748,18 +3278,51 @@ ${voucherXmls}
                 </div>
 
                 <div className="space-y-2.5">
-                  {costCenterReportData.parentDivisions.map((div) => (
-                    <div key={div.code} className="p-2.5 rounded-[6px] bg-slate-50/70 dark:bg-[#18181a] border border-slate-200/70 dark:border-[#242424] space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-semibold text-slate-900 dark:text-white font-sans">
+                  {costCenterReportData.parentDivisions.map((div) => {
+                    const cap = divisionBudgets[div.code] || 0;
+                    const budgetPct = cap > 0 ? Math.round((div.amount / cap) * 100) : 0;
+                    const isOver = cap > 0 && div.amount > cap;
+                    const isNear = cap > 0 && !isOver && budgetPct >= 85;
+                    return (
+                    <div
+                      key={div.code}
+                      onClick={() =>
+                        setDrilldownState({
+                          isOpen: true,
+                          title: `${div.name} (${div.code})`,
+                          subtitle: `All expense vouchers allocated to ${div.name} — ${formatINR(div.amount)} across ${div.count} entries`,
+                          items: costCenterReportData.allAllocationItems.filter(
+                            (it) => it.matchedDivision === div.name
+                          ),
+                        })
+                      }
+                      className="p-2.5 rounded-[6px] bg-slate-50/70 dark:bg-[#18181a] hover:bg-emerald-500/5 dark:hover:bg-[#1f2421] border border-slate-200/70 dark:border-[#242424] hover:border-[#3ecf8e]/40 space-y-1.5 cursor-pointer transition-all group"
+                      title={`Click to view all vouchers for ${div.name}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-semibold text-slate-900 dark:text-white group-hover:text-[#3ecf8e] transition-colors font-sans">
                             {div.name}
                           </span>
                           <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-slate-200 dark:bg-[#282828] text-slate-600 dark:text-[#A1A1A1]">
                             {div.code}
                           </span>
+                          {cap > 0 && (
+                            <span
+                              className={cn(
+                                'px-1.5 py-0.2 rounded text-[10px] font-mono font-semibold border',
+                                isOver
+                                  ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20'
+                                  : isNear
+                                  ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
+                                  : 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border-emerald-500/20'
+                              )}
+                            >
+                              {budgetPct}% of {formatCompactINR(cap)} cap
+                            </span>
+                          )}
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 shrink-0">
                           <span className="font-mono text-xs font-bold text-slate-900 dark:text-white tabular-nums">
                             {formatINR(div.amount)}
                           </span>
@@ -2771,24 +3334,40 @@ ${voucherXmls}
 
                       <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-[#282828] overflow-hidden">
                         <div
-                          className="h-full bg-[#3ecf8e] rounded-full transition-all"
-                          style={{ width: `${Math.min(div.percentage, 100)}%` }}
+                          className={cn(
+                            'h-full rounded-full transition-all',
+                            isOver ? 'bg-rose-500' : isNear ? 'bg-amber-500' : 'bg-[#3ecf8e]'
+                          )}
+                          style={{ width: `${Math.min(cap > 0 ? budgetPct : div.percentage, 100)}%` }}
                         />
                       </div>
 
                       {/* Child Departments Chips */}
                       <div className="flex flex-wrap gap-1 pt-1">
                         {div.childDepts.map((cd) => (
-                          <span
+                          <button
+                            type="button"
                             key={cd.name}
-                            className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#282828] text-slate-700 dark:text-zinc-300"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDrilldownState({
+                                isOpen: true,
+                                title: `Department: ${cd.name}`,
+                                subtitle: `All vouchers under ${cd.name} (${div.name}) — ${formatINR(cd.amount)}`,
+                                items: costCenterReportData.allAllocationItems.filter(
+                                  (it) => it.matchedDepartment === cd.name
+                                ),
+                              });
+                            }}
+                            className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono bg-white dark:bg-[#121212] hover:border-[#3ecf8e] border border-slate-200 dark:border-[#282828] text-slate-700 dark:text-zinc-300 cursor-pointer transition-colors"
+                            title={`Click to view vouchers for ${cd.name}`}
                           >
                             {cd.name}: <strong className="font-semibold text-slate-900 dark:text-white">{formatINR(cd.amount)}</strong>
-                          </span>
+                          </button>
                         ))}
                       </div>
                     </div>
-                  ))}
+                  );})}
                 </div>
               </div>
 
@@ -2798,7 +3377,7 @@ ${voucherXmls}
                   <div className="flex items-center gap-2">
                     <Tags className="w-4 h-4 text-sky-500" />
                     <h3 className="text-xs font-semibold text-slate-900 dark:text-white uppercase font-sans">
-                      Parent Category Heads (MIS Rollup)
+                      Parent Category Heads (Click to View Bills)
                     </h3>
                   </div>
                   <span className="text-[11px] font-mono text-slate-400">
@@ -2808,9 +3387,23 @@ ${voucherXmls}
 
                 <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
                   {costCenterReportData.parentCategories.map((pc) => (
-                    <div key={pc.name} className="p-2.5 rounded-[6px] bg-slate-50/70 dark:bg-[#18181a] border border-slate-200/70 dark:border-[#242424] space-y-1.5">
+                    <div
+                      key={pc.name}
+                      onClick={() =>
+                        setDrilldownState({
+                          isOpen: true,
+                          title: `Category Group: ${pc.name}`,
+                          subtitle: `All expense vouchers under ${pc.name} — ${formatINR(pc.amount)}`,
+                          items: costCenterReportData.allAllocationItems.filter(
+                            (it) => getParentCategory(it.matchedCategory) === pc.name
+                          ),
+                        })
+                      }
+                      className="p-2.5 rounded-[6px] bg-slate-50/70 dark:bg-[#18181a] hover:bg-sky-500/5 dark:hover:bg-[#1c2026] border border-slate-200/70 dark:border-[#242424] hover:border-sky-400/40 space-y-1.5 cursor-pointer transition-all group"
+                      title={`Click to view all vouchers under ${pc.name}`}
+                    >
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-slate-900 dark:text-white font-sans truncate pr-2">
+                        <span className="text-xs font-semibold text-slate-900 dark:text-white group-hover:text-sky-400 transition-colors font-sans truncate pr-2">
                           {pc.name}
                         </span>
                         <div className="flex items-center gap-2 shrink-0">
@@ -2833,12 +3426,25 @@ ${voucherXmls}
                       {/* Child Categories Chips */}
                       <div className="flex flex-wrap gap-1 pt-1">
                         {pc.childCats.slice(0, 4).map((cc) => (
-                          <span
+                          <button
+                            type="button"
                             key={cc.name}
-                            className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono bg-white dark:bg-[#121212] border border-slate-200 dark:border-[#282828] text-slate-700 dark:text-zinc-300 truncate max-w-[170px]"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDrilldownState({
+                                isOpen: true,
+                                title: `Category: ${cc.name}`,
+                                subtitle: `All vouchers under ${cc.name} — ${formatINR(cc.amount)}`,
+                                items: costCenterReportData.allAllocationItems.filter(
+                                  (it) => it.matchedCategory === cc.name
+                                ),
+                              });
+                            }}
+                            className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono bg-white dark:bg-[#121212] hover:border-sky-400 border border-slate-200 dark:border-[#282828] text-slate-700 dark:text-zinc-300 truncate max-w-[170px] cursor-pointer transition-colors"
+                            title={`Click to view bills for ${cc.name}`}
                           >
                             {cc.name}: <strong className="font-semibold text-slate-900 dark:text-white">{formatINR(cc.amount)}</strong>
-                          </span>
+                          </button>
                         ))}
                         {pc.childCats.length > 4 && (
                           <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono text-slate-400">
@@ -2852,166 +3458,295 @@ ${voucherXmls}
               </div>
             </div>
 
-            {/* Section A: All Cost Centers Table */}
-            <div className="rounded-[12px] bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424] shadow-2xs overflow-hidden space-y-2 p-4">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#222222]">
-                <div className="flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-[#3ecf8e]" />
-                  <h3 className="text-xs font-semibold text-slate-900 dark:text-white uppercase font-sans">
-                    Department Cost Allocation (Ranked by Outflow)
-                  </h3>
-                </div>
-                <span className="text-xs font-mono text-slate-500">
-                  {costCenterReportData.departments.length} Cost Centers
-                </span>
-              </div>
+            {/* Section A: Smart Department Cost Allocation Table (Click any row to view its vouchers) */}
+            <SmartTable
+              title="Department Cost Allocation (Click any row to view bills)"
+              subtitle="Normalized cost centers grouped by division. Search, hide columns, sort, or click a department to see all its bills."
+              data={costCenterReportData.departments}
+              rowKey={(d) => d.name}
+              searchPlaceholder="Search department, division, primary payee..."
+              searchText={(d) => `${d.name} ${d.parentDivision} ${d.primaryVendor}`}
+              filterGroups={[
+                {
+                  label: 'Channel',
+                  options: [
+                    { key: 'HAS_CASH', label: 'Has Cash', predicate: (d) => d.cashAmount > 0 },
+                    { key: 'HAS_UPI', label: 'Has UPI', predicate: (d) => d.upiAmount > 0 },
+                  ],
+                },
+              ]}
+              computeSubtotal={(rows) => {
+                const total = rows.reduce((s, r) => s + r.amount, 0);
+                const cash = rows.reduce((s, r) => s + r.cashAmount, 0);
+                const upi = rows.reduce((s, r) => s + r.upiAmount, 0);
+                const bills = rows.reduce((s, r) => s + r.count, 0);
+                return {
+                  label: 'Cost Center Subtotal',
+                  primaryValue: formatINR(total),
+                  secondaryItems: [
+                    { label: 'Bills', value: String(bills) },
+                    { label: 'Cash', value: formatINR(cash), tone: 'amber' },
+                    { label: 'UPI', value: formatINR(upi), tone: 'sky' },
+                  ],
+                };
+              }}
+              onRowClick={(dept) =>
+                setDrilldownState({
+                  isOpen: true,
+                  title: `Department: ${dept.name}`,
+                  subtitle: `All expense vouchers under ${dept.name} (${dept.parentDivision}) — ${formatINR(dept.amount)} across ${dept.count} bills`,
+                  items: costCenterReportData.allAllocationItems.filter(
+                    (it) => it.matchedDepartment === dept.name
+                  ),
+                })
+              }
+              exportFilename={`asopalav_cost_centers_${selectedBranchFilter}.csv`}
+              defaultPageSize={15}
+              columns={[
+                {
+                  key: 'rank',
+                  label: 'Rank',
+                  align: 'center',
+                  render: (_, idx) => (
+                    <span className="font-mono font-bold text-slate-500">#{idx + 1}</span>
+                  ),
+                },
+                {
+                  key: 'name',
+                  label: 'Department Name',
+                  sortable: true,
+                  sortValue: (d) => d.name,
+                  exportValue: (d) => d.name,
+                  render: (d) => (
+                    <span className="font-semibold text-slate-900 dark:text-white hover:text-[#3ecf8e]">
+                      {d.name}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'division',
+                  label: 'Parent Division',
+                  sortable: true,
+                  sortValue: (d) => d.parentDivision,
+                  exportValue: (d) => d.parentDivision,
+                  render: (d) => (
+                    <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono bg-slate-100 dark:bg-[#222222] text-slate-600 dark:text-[#A1A1A1] border border-slate-200 dark:border-[#2e2e2e]">
+                      {d.parentDivision}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'amount',
+                  label: 'Spend (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (d) => d.amount,
+                  exportValue: (d) => d.amount,
+                  render: (d) => (
+                    <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                      {formatINR(d.amount)}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'share',
+                  label: '% Share',
+                  align: 'center',
+                  sortable: true,
+                  sortValue: (d) => d.percentage,
+                  exportValue: (d) => `${d.percentage}%`,
+                  render: (d) => (
+                    <div className="flex items-center gap-1.5 justify-center">
+                      <div className="w-14 h-1.5 rounded-full bg-slate-200 dark:bg-[#282828] overflow-hidden">
+                        <div
+                          className="h-full bg-[#3ecf8e] rounded-full"
+                          style={{ width: `${Math.min(d.percentage, 100)}%` }}
+                        />
+                      </div>
+                      <span className="font-mono text-[10px] text-slate-600 dark:text-zinc-400 font-semibold w-9 text-right">
+                        {d.percentage}%
+                      </span>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'count',
+                  label: 'Bills',
+                  align: 'center',
+                  sortable: true,
+                  sortValue: (d) => d.count,
+                  exportValue: (d) => d.count,
+                  render: (d) => <span className="font-mono text-slate-600 dark:text-zinc-400">{d.count}</span>,
+                },
+                {
+                  key: 'payee',
+                  label: 'Primary Payee',
+                  sortable: true,
+                  sortValue: (d) => d.primaryVendor,
+                  exportValue: (d) => d.primaryVendor,
+                  render: (d) => (
+                    <span className="text-slate-800 dark:text-zinc-200 truncate max-w-[180px] inline-block align-bottom">
+                      {d.primaryVendor}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'cash_upi',
+                  label: 'Cash / UPI Split',
+                  align: 'right',
+                  exportValue: (d) => `Cash: ${d.cashAmount} | UPI: ${d.upiAmount}`,
+                  render: (d) => (
+                    <span className="font-mono text-[11px] tabular-nums">
+                      <span className="text-amber-600 dark:text-amber-400">
+                        ₹{Math.round(d.cashAmount).toLocaleString('en-IN')}
+                      </span>{' '}
+                      /{' '}
+                      <span className="text-sky-600 dark:text-sky-400">
+                        ₹{Math.round(d.upiAmount).toLocaleString('en-IN')}
+                      </span>
+                    </span>
+                  ),
+                },
+              ]}
+            />
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-[#242424] bg-slate-50/80 dark:bg-[#161618] text-[11px] font-mono uppercase text-slate-500 dark:text-[#707070]">
-                      <th className="py-2.5 px-3 font-semibold w-12 text-center">Rank</th>
-                      <th className="py-2.5 px-3 font-semibold">Department Name</th>
-                      <th className="py-2.5 px-3 font-semibold">Parent Division</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Spend (INR)</th>
-                      <th className="py-2.5 px-3 font-semibold text-center w-28">% Share</th>
-                      <th className="py-2.5 px-3 font-semibold text-center">Bills</th>
-                      <th className="py-2.5 px-3 font-semibold">Primary Payee</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Cash vs UPI</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-[#202020] font-sans">
-                    {costCenterReportData.departments.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="py-8 text-center text-slate-400">
-                          No department records found for this period.
-                        </td>
-                      </tr>
-                    ) : (
-                      costCenterReportData.departments.map((dept, idx) => (
-                        <tr key={dept.name} className="hover:bg-slate-50/60 dark:hover:bg-[#1c1c1f] transition-colors">
-                          <td className="py-2 px-3 font-mono text-center font-bold text-slate-500">
-                            #{idx + 1}
-                          </td>
-                          <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">
-                            {dept.name}
-                          </td>
-                          <td className="py-2 px-3">
-                            <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono bg-slate-100 dark:bg-[#222222] text-slate-600 dark:text-[#A1A1A1] border border-slate-200 dark:border-[#2e2e2e]">
-                              {dept.parentDivision}
-                            </span>
-                          </td>
-                          <td className="py-2 px-3 font-mono font-bold text-right text-slate-900 dark:text-white tabular-nums">
-                            {formatINR(dept.amount)}
-                          </td>
-                          <td className="py-2 px-3 text-center">
-                            <div className="flex items-center gap-1.5 justify-center">
-                              <div className="w-16 h-1.5 rounded-full bg-slate-200 dark:bg-[#282828] overflow-hidden">
-                                <div
-                                  className="h-full bg-[#3ecf8e] rounded-full"
-                                  style={{ width: `${Math.min(dept.percentage, 100)}%` }}
-                                />
-                              </div>
-                              <span className="font-mono text-[10px] text-slate-600 dark:text-zinc-400 font-semibold w-8 text-right">
-                                {dept.percentage}%
-                              </span>
-                            </div>
-                          </td>
-                          <td className="py-2 px-3 font-mono text-center text-slate-600 dark:text-zinc-400">
-                            {dept.count}
-                          </td>
-                          <td className="py-2 px-3 text-slate-800 dark:text-zinc-200 truncate max-w-[200px]">
-                            {dept.primaryVendor}
-                            {dept.primaryVendorAmount > 0 && (
-                              <span className="ml-1 text-[10px] font-mono text-slate-400">
-                                ({formatINR(dept.primaryVendorAmount)})
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 font-mono text-right text-[11px] text-slate-600 dark:text-zinc-400 tabular-nums">
-                            <span className="text-amber-600 dark:text-amber-400">₹{Math.round(dept.cashAmount).toLocaleString('en-IN')}</span> /{' '}
-                            <span className="text-sky-600 dark:text-sky-400">₹{Math.round(dept.upiAmount).toLocaleString('en-IN')}</span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Section B: Pareto 80/20 Vendor Procurement Concentration Table */}
-            <div className="rounded-[12px] bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424] shadow-2xs overflow-hidden space-y-2 p-4">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#222222]">
-                <div className="flex items-center gap-2">
-                  <PieChart className="w-4 h-4 text-sky-500" />
-                  <h3 className="text-xs font-semibold text-slate-900 dark:text-white uppercase font-sans">
-                    Pareto Vendor Procurement Matrix (Ranked by Total Paid)
-                  </h3>
-                </div>
-                <span className="text-xs font-mono text-slate-500">
-                  {costCenterReportData.vendors.length} Vendors &amp; Payees
-                </span>
-              </div>
-
-              <div className="overflow-x-auto max-h-96">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead className="sticky top-0 z-10">
-                    <tr className="border-b border-slate-200 dark:border-[#242424] bg-slate-50 dark:bg-[#18181a] text-[11px] font-mono uppercase text-slate-500 dark:text-[#707070]">
-                      <th className="py-2.5 px-3 font-semibold w-12 text-center">Rank</th>
-                      <th className="py-2.5 px-3 font-semibold">Vendor / Beneficiary Name</th>
-                      <th className="py-2.5 px-3 font-semibold">Primary Department</th>
-                      <th className="py-2.5 px-3 font-semibold">Expense Head</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Total Disbursed (INR)</th>
-                      <th className="py-2.5 px-3 font-semibold text-center w-20">% Share</th>
-                      <th className="py-2.5 px-3 font-semibold text-center">Bills</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Cash / UPI Split</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-[#202020] font-sans">
-                    {costCenterReportData.vendors.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="py-8 text-center text-slate-400">
-                          No vendor disbursement records found.
-                        </td>
-                      </tr>
-                    ) : (
-                      costCenterReportData.vendors.map((vendor, idx) => (
-                        <tr key={vendor.name} className="hover:bg-slate-50/60 dark:hover:bg-[#1c1c1f] transition-colors">
-                          <td className="py-2 px-3 font-mono text-center font-bold text-slate-500">
-                            #{idx + 1}
-                          </td>
-                          <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">
-                            {vendor.name}
-                          </td>
-                          <td className="py-2 px-3 text-slate-600 dark:text-zinc-400 text-xs">
-                            {vendor.primaryDept}
-                          </td>
-                          <td className="py-2 px-3 text-slate-600 dark:text-zinc-400 text-xs">
-                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#202020] font-mono text-[10.5px]">
-                              {vendor.primaryCat}
-                            </span>
-                          </td>
-                          <td className="py-2 px-3 font-mono font-bold text-right text-slate-900 dark:text-white tabular-nums">
-                            {formatINR(vendor.amount)}
-                          </td>
-                          <td className="py-2 px-3 font-mono text-center text-slate-600 dark:text-zinc-400 font-semibold text-[11px]">
-                            {vendor.percentage}%
-                          </td>
-                          <td className="py-2 px-3 font-mono text-center text-slate-600 dark:text-zinc-400">
-                            {vendor.count}
-                          </td>
-                          <td className="py-2 px-3 font-mono text-right text-[11px] text-slate-600 dark:text-zinc-400 tabular-nums">
-                            <span className="text-amber-600 dark:text-amber-400">₹{Math.round(vendor.cashAmount).toLocaleString('en-IN')}</span> /{' '}
-                            <span className="text-sky-600 dark:text-sky-400">₹{Math.round(vendor.upiAmount).toLocaleString('en-IN')}</span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            {/* Section B: Smart Vendor Matrix (Click any vendor to view its vouchers) */}
+            <SmartTable
+              title="Vendor & Payee Spend Matrix (Click any payee to view bills)"
+              subtitle="All suppliers and beneficiaries ranked by total amount paid."
+              data={costCenterReportData.vendors}
+              rowKey={(v) => v.name}
+              searchPlaceholder="Search vendor, department, expense head..."
+              searchText={(v) => `${v.name} ${v.primaryDept} ${v.primaryCat}`}
+              filterGroups={[
+                {
+                  label: 'Mode',
+                  options: [
+                    { key: 'CASH', label: 'Paid in Cash', predicate: (v) => v.cashAmount > 0 },
+                    { key: 'UPI', label: 'Paid in UPI', predicate: (v) => v.upiAmount > 0 },
+                  ],
+                },
+              ]}
+              computeSubtotal={(rows) => {
+                const total = rows.reduce((s, r) => s + r.amount, 0);
+                const cash = rows.reduce((s, r) => s + r.cashAmount, 0);
+                const upi = rows.reduce((s, r) => s + r.upiAmount, 0);
+                const bills = rows.reduce((s, r) => s + r.count, 0);
+                return {
+                  label: 'Vendors Subtotal',
+                  primaryValue: formatINR(total),
+                  secondaryItems: [
+                    { label: 'Bills', value: String(bills) },
+                    { label: 'Cash', value: formatINR(cash), tone: 'amber' },
+                    { label: 'UPI', value: formatINR(upi), tone: 'sky' },
+                  ],
+                };
+              }}
+              onRowClick={(vendor) =>
+                setDrilldownState({
+                  isOpen: true,
+                  title: `Vendor: ${vendor.name}`,
+                  subtitle: `All bills paid to ${vendor.name} — ${formatINR(vendor.amount)} across ${vendor.count} bills`,
+                  items: costCenterReportData.allAllocationItems.filter(
+                    (it) => it.voucher.recipient_name === vendor.name || it.voucher.recipient_name?.includes(vendor.name)
+                  ),
+                })
+              }
+              exportFilename={`asopalav_vendors_matrix_${selectedBranchFilter}.csv`}
+              defaultPageSize={15}
+              columns={[
+                {
+                  key: 'rank',
+                  label: 'Rank',
+                  align: 'center',
+                  render: (_, idx) => <span className="font-mono font-bold text-slate-500">#{idx + 1}</span>,
+                },
+                {
+                  key: 'name',
+                  label: 'Vendor / Beneficiary',
+                  sortable: true,
+                  sortValue: (v) => v.name,
+                  exportValue: (v) => v.name,
+                  render: (v) => (
+                    <span className="font-semibold text-slate-900 dark:text-white hover:text-[#3ecf8e]">
+                      {v.name}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'dept',
+                  label: 'Primary Department',
+                  sortable: true,
+                  sortValue: (v) => v.primaryDept,
+                  exportValue: (v) => v.primaryDept,
+                  render: (v) => <span className="text-slate-600 dark:text-zinc-400">{v.primaryDept}</span>,
+                },
+                {
+                  key: 'cat',
+                  label: 'Expense Head',
+                  sortable: true,
+                  sortValue: (v) => v.primaryCat,
+                  exportValue: (v) => v.primaryCat,
+                  render: (v) => (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#202020] font-mono text-[10.5px]">
+                      {v.primaryCat}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'amount',
+                  label: 'Total Paid (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (v) => v.amount,
+                  exportValue: (v) => v.amount,
+                  render: (v) => (
+                    <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                      {formatINR(v.amount)}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'share',
+                  label: '% Share',
+                  align: 'center',
+                  sortable: true,
+                  sortValue: (v) => v.percentage,
+                  exportValue: (v) => `${v.percentage}%`,
+                  render: (v) => (
+                    <span className="font-mono text-slate-600 dark:text-zinc-400 font-semibold text-[11px]">
+                      {v.percentage}%
+                    </span>
+                  ),
+                },
+                {
+                  key: 'count',
+                  label: 'Bills',
+                  align: 'center',
+                  sortable: true,
+                  sortValue: (v) => v.count,
+                  exportValue: (v) => v.count,
+                  render: (v) => <span className="font-mono text-slate-600 dark:text-zinc-400">{v.count}</span>,
+                },
+                {
+                  key: 'cash_upi',
+                  label: 'Cash / UPI',
+                  align: 'right',
+                  exportValue: (v) => `Cash: ${v.cashAmount} | UPI: ${v.upiAmount}`,
+                  render: (v) => (
+                    <span className="font-mono text-[11px] tabular-nums">
+                      <span className="text-amber-600 dark:text-amber-400">
+                        ₹{Math.round(v.cashAmount).toLocaleString('en-IN')}
+                      </span>{' '}
+                      /{' '}
+                      <span className="text-sky-600 dark:text-sky-400">
+                        ₹{Math.round(v.upiAmount).toLocaleString('en-IN')}
+                      </span>
+                    </span>
+                  ),
+                },
+              ]}
+            />
           </div>
         )}
 
@@ -3106,107 +3841,210 @@ ${voucherXmls}
               </div>
             </div>
 
-            {/* Tally Vouchers Table */}
-            <div className="rounded-[12px] bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424] shadow-2xs overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-[#242424] bg-slate-50/80 dark:bg-[#161618] text-[11px] font-mono uppercase text-slate-500 dark:text-[#707070]">
-                      <th className="py-2.5 px-3 font-semibold">Date</th>
-                      <th className="py-2.5 px-3 font-semibold">Voucher #</th>
-                      <th className="py-2.5 px-3 font-semibold">Debit Ledger (Expense)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Debit (₹)</th>
-                      <th className="py-2.5 px-3 font-semibold">Credit Ledger (Source)</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Credit (₹)</th>
-                      <th className="py-2.5 px-3 font-semibold">Branch</th>
-                      <th className="py-2.5 px-3 font-semibold">Payee</th>
-                      <th className="py-2.5 px-3 font-semibold">Mode</th>
-                      <th className="py-2.5 px-3 font-semibold">Narration</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-[#202020] font-sans">
-                    {tallyPreviewRows.length === 0 ? (
-                      <tr>
-                        <td colSpan={10} className="py-8 text-center text-slate-400 dark:text-[#707070]">
-                          No vouchers found for the selected filter period.
-                        </td>
-                      </tr>
-                    ) : (
-                      tallyPreviewRows.map((r) => (
-                        <tr
-                          key={r.id}
-                          className="hover:bg-slate-50/60 dark:hover:bg-[#1c1c1f] transition-colors"
+            {/* Tally Vouchers SmartTable */}
+            <SmartTable
+              data={tallyPreviewRows}
+              rowKey={(r) => r.id}
+              searchPlaceholder="Search voucher #, debit/credit ledger, payee, narration..."
+              searchText={(r) =>
+                `${r.date} ${r.voucherNumber} ${r.debitLedger} ${r.parentCategory || ''} ${r.creditLedger} ${r.costCenter} ${r.department} ${r.payee} ${r.narration}`
+              }
+              defaultPageSize={15}
+              exportFilename={`tally_accounting_ledger_${dateBounds.start}.csv`}
+              emptyMessage="No vouchers found for the selected filter period."
+              filterGroups={[
+                {
+                  label: 'Mode',
+                  options: [
+                    { key: 'CASH', label: 'Cash', predicate: (r) => r.paymentMode === 'Cash' },
+                    { key: 'UPI', label: 'UPI', predicate: (r) => r.paymentMode === 'UPI' },
+                  ],
+                },
+                {
+                  label: 'Line Type',
+                  options: [
+                    { key: 'SPLIT', label: 'Itemized Splits', predicate: (r) => Boolean(r.isSplitRow) },
+                    { key: 'SINGLE', label: 'Single Vouchers', predicate: (r) => !r.isSplitRow },
+                  ],
+                },
+              ]}
+              computeSubtotal={(rows) => {
+                let total = 0;
+                let cash = 0;
+                let upi = 0;
+                rows.forEach((r) => {
+                  const amt = Number(r.amount) || 0;
+                  total += amt;
+                  if (r.paymentMode === 'Cash') cash += amt;
+                  else upi += amt;
+                });
+                return {
+                  label: `Tally Posting Total (${rows.length} Lines)`,
+                  primaryValue: formatINR(total),
+                  secondaryItems: [
+                    { label: 'Cash Dr/Cr', value: formatINR(cash), tone: 'amber' },
+                    { label: 'UPI Dr/Cr', value: formatINR(upi), tone: 'sky' },
+                  ],
+                };
+              }}
+              columns={[
+                {
+                  key: 'date',
+                  label: 'Date',
+                  sortable: true,
+                  sortValue: (r) => r.date,
+                  exportValue: (r) => r.date,
+                  render: (r) => (
+                    <span className="font-mono text-[11px] text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">
+                      {r.date}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'voucherNumber',
+                  label: 'Voucher #',
+                  sortable: true,
+                  sortValue: (r) => r.voucherNumber,
+                  exportValue: (r) => r.voucherNumber,
+                  render: (r) => (
+                    <div className="flex items-center gap-1.5 whitespace-nowrap font-mono font-medium text-slate-900 dark:text-[#EDEDED]">
+                      <span>{r.voucherNumber}</span>
+                      {r.lineLabel && (
+                        <span
+                          className={cn(
+                            'px-1.5 py-0.2 rounded-[4px] text-[10px] font-mono select-none',
+                            r.isSplitRow
+                              ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/20'
+                              : 'bg-purple-500/10 text-purple-700 dark:text-purple-400 border border-purple-500/20 cursor-pointer hover:bg-purple-500/20'
+                          )}
+                          onClick={
+                            !r.isSplitRow
+                              ? (e) => {
+                                  e.stopPropagation();
+                                  setTallyViewMode('itemized');
+                                }
+                              : undefined
+                          }
+                          title={!r.isSplitRow ? 'Click to view individual employee split lines' : undefined}
                         >
-                          <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">
-                            {r.date}
-                          </td>
-                          <td className="py-2 px-3 font-mono font-medium text-slate-900 dark:text-[#EDEDED] whitespace-nowrap">
-                            <div className="flex items-center gap-1.5">
-                              <span>{r.voucherNumber}</span>
-                              {r.lineLabel && (
-                                <span
-                                  className={cn(
-                                    'px-1.5 py-0.2 rounded-[4px] text-[10px] font-mono select-none',
-                                    r.isSplitRow
-                                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/20'
-                                      : 'bg-purple-500/10 text-purple-700 dark:text-purple-400 border border-purple-500/20 cursor-pointer hover:bg-purple-500/20'
-                                  )}
-                                  onClick={!r.isSplitRow ? () => setTallyViewMode('itemized') : undefined}
-                                  title={!r.isSplitRow ? 'Click to view individual employee split lines' : undefined}
-                                >
-                                  {r.lineLabel}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="py-2 px-3 text-slate-800 dark:text-[#EDEDED] font-medium whitespace-nowrap">
-                            <div>{r.debitLedger}</div>
-                            {r.parentCategory && (
-                              <div className="text-[10px] font-mono text-slate-400 dark:text-[#707070]">
-                                {r.parentCategory}
-                              </div>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 font-mono tabular-nums text-right font-medium text-slate-900 dark:text-white whitespace-nowrap">
-                            {formatINR(r.amount)}
-                          </td>
-                          <td className="py-2 px-3 text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">
-                            {r.creditLedger}
-                          </td>
-                          <td className="py-2 px-3 font-mono tabular-nums text-right font-medium text-slate-900 dark:text-white whitespace-nowrap">
-                            {formatINR(r.amount)}
-                          </td>
-                          <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">
-                            {r.costCenter}
-                          </td>
-                          <td className="py-2 px-3 text-slate-800 dark:text-[#EDEDED] whitespace-nowrap">
-                            <div className="flex items-center gap-1">
-                              {r.isSplitRow && <Users className="w-3 h-3 text-[#3ecf8e] shrink-0" />}
-                              <span>{r.payee}</span>
-                            </div>
-                          </td>
-                          <td className="py-2 px-3 whitespace-nowrap">
-                            <span
-                              className={cn(
-                                'px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono',
-                                r.paymentMode === 'Cash'
-                                  ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20'
-                                  : 'bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/20'
-                              )}
-                            >
-                              {r.paymentMode}
-                            </span>
-                          </td>
-                          <td className="py-2 px-3 text-slate-500 dark:text-[#888888] max-w-xs truncate">
-                            {r.narration}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                          {r.lineLabel}
+                        </span>
+                      )}
+                    </div>
+                  ),
+                },
+                {
+                  key: 'debitLedger',
+                  label: 'Debit Ledger (Expense)',
+                  sortable: true,
+                  sortValue: (r) => r.debitLedger,
+                  exportValue: (r) => r.debitLedger,
+                  render: (r) => (
+                    <div className="whitespace-nowrap">
+                      <div className="text-slate-800 dark:text-[#EDEDED] font-medium">{r.debitLedger}</div>
+                      {r.parentCategory && (
+                        <div className="text-[10px] font-mono text-slate-400 dark:text-[#707070]">
+                          {r.parentCategory}
+                        </div>
+                      )}
+                    </div>
+                  ),
+                },
+                {
+                  key: 'debit',
+                  label: 'Debit (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (r) => r.amount,
+                  exportValue: (r) => r.amount,
+                  render: (r) => (
+                    <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-white whitespace-nowrap">
+                      {formatINR(r.amount)}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'creditLedger',
+                  label: 'Credit Ledger (Source)',
+                  sortable: true,
+                  sortValue: (r) => r.creditLedger,
+                  exportValue: (r) => r.creditLedger,
+                  render: (r) => (
+                    <span className="text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">{r.creditLedger}</span>
+                  ),
+                },
+                {
+                  key: 'credit',
+                  label: 'Credit (₹)',
+                  align: 'right',
+                  defaultHidden: true,
+                  sortable: true,
+                  sortValue: (r) => r.amount,
+                  exportValue: (r) => r.amount,
+                  render: (r) => (
+                    <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-white whitespace-nowrap">
+                      {formatINR(r.amount)}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'costCenter',
+                  label: 'Branch / Cost Center',
+                  sortable: true,
+                  sortValue: (r) => r.costCenter,
+                  exportValue: (r) => r.costCenter,
+                  render: (r) => (
+                    <span className="font-mono text-[11px] text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">
+                      {r.costCenter}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'payee',
+                  label: 'Payee',
+                  sortable: true,
+                  sortValue: (r) => r.payee,
+                  exportValue: (r) => r.payee,
+                  render: (r) => (
+                    <div className="flex items-center gap-1 whitespace-nowrap text-slate-800 dark:text-[#EDEDED]">
+                      {r.isSplitRow && <Users className="w-3 h-3 text-[#3ecf8e] shrink-0" />}
+                      <span>{r.payee}</span>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'mode',
+                  label: 'Mode',
+                  sortable: true,
+                  sortValue: (r) => r.paymentMode,
+                  exportValue: (r) => r.paymentMode,
+                  render: (r) => (
+                    <span
+                      className={cn(
+                        'px-1.5 py-0.5 rounded-[4px] text-[10px] font-mono',
+                        r.paymentMode === 'Cash'
+                          ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20'
+                          : 'bg-blue-500/10 text-blue-700 dark:text-blue-400 border border-blue-500/20'
+                      )}
+                    >
+                      {r.paymentMode}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'narration',
+                  label: 'Narration',
+                  sortable: true,
+                  sortValue: (r) => r.narration,
+                  exportValue: (r) => r.narration,
+                  render: (r) => (
+                    <span className="text-slate-500 dark:text-[#888888] max-w-xs truncate block">
+                      {r.narration}
+                    </span>
+                  ),
+                },
+              ]}
+            />
           </div>
         )}
 
@@ -3225,7 +4063,7 @@ ${voucherXmls}
 
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
                 <span className="text-xs font-mono text-slate-500 dark:text-[#888888] mr-1 hidden sm:inline">
-                  {eodLocks.length} Closing{eodLocks.length === 1 ? '' : 's'} Logged
+                  {`${eodLocks.length} ${eodLocks.length === 1 ? 'Closing' : 'Closings'} Logged`}
                 </span>
                 <button
                   type="button"
@@ -3256,108 +4094,218 @@ ${voucherXmls}
               </div>
             </div>
 
-            {/* Till Closings Table */}
-            <div className="rounded-[12px] border border-slate-200 dark:border-[#242424] bg-white dark:bg-[#18181a] overflow-hidden shadow-2xs">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-slate-50/80 dark:bg-[#151518] border-b border-slate-200 dark:border-[#242424] text-slate-500 dark:text-[#888888] font-sans">
-                      <th className="py-2.5 px-3 whitespace-nowrap">Date</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Slip ID</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Showroom</th>
-                      <th className="py-2.5 px-3 text-right whitespace-nowrap">System Cash (₹)</th>
-                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Counted Cash (₹)</th>
-                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Variance (₹)</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Counted By</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Verified By</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
-                      <th className="py-2.5 px-3 text-center whitespace-nowrap">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-[#242428] font-sans">
-                    {eodLocks.length === 0 ? (
-                      <tr>
-                        <td colSpan={10} className="py-8 text-center text-slate-400 dark:text-[#707070] text-xs">
-                          No daily cash closing slips recorded yet for this showroom. Count and record cash using Day-End Cash Count.
-                        </td>
-                      </tr>
-                    ) : (
-                      eodLocks.map((lock, idx) => {
-                        const variance = Number(lock.cash_variance || lock.variance || 0);
-                        const isMatch = Math.abs(variance) < 0.01;
-                        return (
-                          <tr
-                            key={lock.id || lock.slip_id || idx}
-                            className="hover:bg-slate-50/60 dark:hover:bg-[#1c1c1f] transition-colors"
-                          >
-                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">
-                              {lock.lock_date || lock.date}
-                            </td>
-                            <td className="py-2.5 px-3 font-mono font-medium text-slate-900 dark:text-[#EDEDED] whitespace-nowrap">
-                              {lock.slip_id || lock.slipId || 'EOD'}
-                            </td>
-                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-700 dark:text-[#EDEDED] whitespace-nowrap">
-                              {lock.branch_id || lock.branchCode || 'ASI'}
-                            </td>
-                            <td className="py-2.5 px-3 font-mono tabular-nums text-right font-medium text-slate-700 dark:text-[#EDEDED] whitespace-nowrap">
-                              {formatINR(Number(lock.system_cash_balance || lock.systemBalance || 0))}
-                            </td>
-                            <td className="py-2.5 px-3 font-mono tabular-nums text-right font-medium text-slate-900 dark:text-white whitespace-nowrap">
-                              {formatINR(Number(lock.physical_counted_cash || lock.physicalCounted || 0))}
-                            </td>
-                            <td className={cn(
-                              'py-2.5 px-3 font-mono tabular-nums text-right font-semibold whitespace-nowrap',
-                              isMatch ? 'text-[#3ecf8e]' : 'text-amber-500'
-                            )}>
-                              {variance === 0 ? '₹0.00' : (variance > 0 ? `+${formatINR(variance)}` : `-${formatINR(Math.abs(variance))}`)}
-                            </td>
-                            <td className="py-2.5 px-3 text-slate-800 dark:text-[#EDEDED] whitespace-nowrap text-xs">
-                              {lock.cashier_name || lock.cashier || 'Cashier'}
-                            </td>
-                            <td className="py-2.5 px-3 text-slate-800 dark:text-[#EDEDED] whitespace-nowrap text-xs">
-                              {lock.supervisor_name || lock.supervisor || 'Manager'}
-                            </td>
-                            <td className="py-2.5 px-3 whitespace-nowrap">
-                              <span
-                                className={cn(
-                                  'px-2 py-0.5 rounded-[4px] text-[10px] font-mono font-medium inline-flex items-center gap-1',
-                                  isMatch
-                                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/20'
-                                    : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20'
-                                )}
-                              >
-                                {isMatch ? (
-                                  <>
-                                    <Check className="w-3 h-3 text-[#3ecf8e]" />
-                                    <span>Balanced</span>
-                                  </>
-                                ) : (
-                                  <span>Variance</span>
-                                )}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => handlePrintEodSlip(lock)}
-                                className="px-2.5 py-1 rounded-[4px] border border-slate-200 dark:border-[#2e2e2e] bg-white dark:bg-[#202024] hover:bg-slate-100 dark:hover:bg-[#282828] text-slate-700 dark:text-[#EDEDED] text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
-                                title="Print Till Closing Slip"
-                              >
-                                <Printer className="w-3 h-3 text-slate-400" />
-                                <span>Print Slip</span>
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            {/* Till Closings SmartTable */}
+            <SmartTable
+              data={eodLocks}
+              rowKey={(lock, idx) => String(lock.id || lock.slip_id || idx)}
+              searchPlaceholder="Search date, slip ID, showroom, cashier, verifier..."
+              searchText={(lock) =>
+                `${lock.lock_date || lock.date || ''} ${lock.slip_id || lock.slipId || ''} ${lock.branch_id || lock.branchCode || ''} ${lock.cashier_name || lock.cashier || ''} ${lock.supervisor_name || lock.supervisor || ''}`
+              }
+              defaultPageSize={15}
+              exportFilename={`eod_closings_${selectedBranchFilter}.csv`}
+              emptyMessage="No daily cash closing slips recorded yet for this showroom. Count and record cash using Day-End Cash Count."
+              filterGroups={[
+                {
+                  label: 'Reconciliation',
+                  options: [
+                    {
+                      key: 'BALANCED',
+                      label: 'Balanced',
+                      predicate: (l) => Math.abs(Number(l.cash_variance || l.variance || 0)) < 0.01,
+                    },
+                    {
+                      key: 'VARIANCE',
+                      label: 'Has Variance',
+                      predicate: (l) => Math.abs(Number(l.cash_variance || l.variance || 0)) >= 0.01,
+                    },
+                  ],
+                },
+              ]}
+              computeSubtotal={(rows) => {
+                const sysTotal = rows.reduce((s, l) => s + Number(l.system_cash_balance || l.systemBalance || 0), 0);
+                const cntTotal = rows.reduce((s, l) => s + Number(l.physical_counted_cash || l.physicalCounted || 0), 0);
+                const varTotal = rows.reduce((s, l) => s + Number(l.cash_variance || l.variance || 0), 0);
+                return {
+                  label: `Closing Summary (${rows.length} Slips)`,
+                  primaryValue: `${varTotal === 0 ? '₹0.00' : (varTotal > 0 ? `+${formatINR(varTotal)}` : `-${formatINR(Math.abs(varTotal))}`)} Var`,
+                  secondaryItems: [
+                    { label: 'System Total', value: formatINR(sysTotal) },
+                    { label: 'Counted Total', value: formatINR(cntTotal), tone: 'emerald' },
+                  ],
+                };
+              }}
+              columns={[
+                {
+                  key: 'date',
+                  label: 'Date',
+                  sortable: true,
+                  sortValue: (l) => l.lock_date || l.date || '',
+                  exportValue: (l) => l.lock_date || l.date || '',
+                  render: (l) => (
+                    <span className="font-mono text-[11px] text-slate-600 dark:text-[#A1A1A1] whitespace-nowrap">
+                      {l.lock_date || l.date}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'slip',
+                  label: 'Slip ID',
+                  sortable: true,
+                  sortValue: (l) => l.slip_id || l.slipId || 'EOD',
+                  exportValue: (l) => l.slip_id || l.slipId || 'EOD',
+                  render: (l) => (
+                    <span className="font-mono font-medium text-slate-900 dark:text-[#EDEDED] whitespace-nowrap">
+                      {l.slip_id || l.slipId || 'EOD'}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'branch',
+                  label: 'Showroom',
+                  sortable: true,
+                  sortValue: (l) => l.branch_id || l.branchCode || 'ASI',
+                  exportValue: (l) => l.branch_id || l.branchCode || 'ASI',
+                  render: (l) => (
+                    <span className="font-mono text-[11px] text-slate-700 dark:text-[#EDEDED] whitespace-nowrap">
+                      {l.branch_id || l.branchCode || 'ASI'}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'system_cash',
+                  label: 'System Cash (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (l) => Number(l.system_cash_balance || l.systemBalance || 0),
+                  exportValue: (l) => Number(l.system_cash_balance || l.systemBalance || 0),
+                  render: (l) => (
+                    <span className="font-mono tabular-nums font-medium text-slate-700 dark:text-[#EDEDED] whitespace-nowrap">
+                      {formatINR(Number(l.system_cash_balance || l.systemBalance || 0))}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'counted_cash',
+                  label: 'Counted Cash (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (l) => Number(l.physical_counted_cash || l.physicalCounted || 0),
+                  exportValue: (l) => Number(l.physical_counted_cash || l.physicalCounted || 0),
+                  render: (l) => (
+                    <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-white whitespace-nowrap">
+                      {formatINR(Number(l.physical_counted_cash || l.physicalCounted || 0))}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'variance',
+                  label: 'Variance (₹)',
+                  align: 'right',
+                  sortable: true,
+                  sortValue: (l) => Number(l.cash_variance || l.variance || 0),
+                  exportValue: (l) => Number(l.cash_variance || l.variance || 0),
+                  render: (l) => {
+                    const variance = Number(l.cash_variance || l.variance || 0);
+                    const isMatch = Math.abs(variance) < 0.01;
+                    return (
+                      <span
+                        className={cn(
+                          'font-mono tabular-nums font-semibold whitespace-nowrap',
+                          isMatch ? 'text-[#3ecf8e]' : 'text-amber-500'
+                        )}
+                      >
+                        {variance === 0 ? '₹0.00' : variance > 0 ? `+${formatINR(variance)}` : `-${formatINR(Math.abs(variance))}`}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: 'cashier',
+                  label: 'Counted By',
+                  sortable: true,
+                  sortValue: (l) => l.cashier_name || l.cashier || 'Cashier',
+                  exportValue: (l) => l.cashier_name || l.cashier || 'Cashier',
+                  render: (l) => (
+                    <span className="text-slate-800 dark:text-[#EDEDED] whitespace-nowrap text-xs">
+                      {l.cashier_name || l.cashier || 'Cashier'}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'verifier',
+                  label: 'Verified By',
+                  sortable: true,
+                  sortValue: (l) => l.supervisor_name || l.supervisor || 'Manager',
+                  exportValue: (l) => l.supervisor_name || l.supervisor || 'Manager',
+                  render: (l) => (
+                    <span className="text-slate-800 dark:text-[#EDEDED] whitespace-nowrap text-xs">
+                      {l.supervisor_name || l.supervisor || 'Manager'}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'status',
+                  label: 'Status',
+                  exportValue: (l) =>
+                    Math.abs(Number(l.cash_variance || l.variance || 0)) < 0.01 ? 'Balanced' : 'Variance',
+                  render: (l) => {
+                    const variance = Number(l.cash_variance || l.variance || 0);
+                    const isMatch = Math.abs(variance) < 0.01;
+                    return (
+                      <span
+                        className={cn(
+                          'px-2 py-0.5 rounded-[4px] text-[10px] font-mono font-medium inline-flex items-center gap-1 whitespace-nowrap',
+                          isMatch
+                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/20'
+                            : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20'
+                        )}
+                      >
+                        {isMatch ? (
+                          <>
+                            <Check className="w-3 h-3 text-[#3ecf8e]" />
+                            <span>Balanced</span>
+                          </>
+                        ) : (
+                          <span>Variance</span>
+                        )}
+                      </span>
+                    );
+                  },
+                },
+                {
+                  key: 'actions',
+                  label: 'Actions',
+                  align: 'center',
+                  render: (l) => (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handlePrintEodSlip(l);
+                      }}
+                      className="px-2.5 py-1 rounded-[4px] border border-slate-200 dark:border-[#2e2e2e] bg-white dark:bg-[#202024] hover:bg-slate-100 dark:hover:bg-[#282828] text-slate-700 dark:text-[#EDEDED] text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
+                      title="Print Till Closing Slip"
+                    >
+                      <Printer className="w-3 h-3 text-slate-400" />
+                      <span>Print Slip</span>
+                    </button>
+                  ),
+                },
+              ]}
+            />
           </div>
         )}
       </div>
+
+      {/* Interactive Division / Department / Vendor Drilldown Drawer */}
+      <CostCenterDrilldownDrawer
+        isOpen={drilldownState.isOpen}
+        onClose={() => setDrilldownState((prev) => ({ ...prev, isOpen: false }))}
+        title={drilldownState.title}
+        subtitle={drilldownState.subtitle}
+        items={drilldownState.items}
+      />
     </div>
   );
 };

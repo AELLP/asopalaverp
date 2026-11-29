@@ -106,7 +106,7 @@ export const AllExpensesPage: React.FC = () => {
             <p className="text-xs text-slate-500 dark:text-[#8E8E93] mt-0.5">
               {isCashier
                 ? `Today's shift expense bills and verified counter payouts for ${showroomTitle}.`
-                : `Comprehensive expenditure register, payment modes, and audit ledger for ${showroomTitle}.`}
+                : `View, search and filter all expense bills and receipts for ${showroomTitle}.`}
             </p>
           </div>
 

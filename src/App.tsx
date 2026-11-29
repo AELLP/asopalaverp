@@ -30,8 +30,8 @@ const StaffAdvancesPage = lazy(() =>
 const ReportsPage = lazy(() =>
   import('@/pages/ReportsPage').then((m) => ({ default: m.ReportsPage }))
 );
-const MoneyTrailPage = lazy(() =>
-  import('@/pages/MoneyTrailPage').then((m) => ({ default: m.MoneyTrailPage }))
+const MoneyTrail = lazy(() =>
+  import('@/pages/MoneyTrail').then((m) => ({ default: m.MoneyTrail }))
 );
 const AuditLogPage = lazy(() =>
   import('@/pages/AuditLogPage').then((m) => ({ default: m.AuditLogPage }))
@@ -116,7 +116,7 @@ const PAGE_PERMISSIONS: Partial<Record<PageId, keyof RolePermissions>> = {
   'treasury': 'can_inject_float',
   'advances': 'can_disburse_advance',
   'reports': 'can_export_tally',
-  'money-trail': 'can_export_tally',
+  'moneytrail': 'can_export_tally',
   'staff': 'can_manage_users_roles',
   'settings': 'can_manage_periods',
   'audit': 'can_view_audit_logs',
@@ -451,8 +451,8 @@ export const App: React.FC = () => {
         return <StaffAdvancesPage />;
       case 'reports':
         return <ReportsPage />;
-      case 'money-trail':
-        return <MoneyTrailPage />;
+      case 'moneytrail':
+        return <MoneyTrail />;
       case 'staff':
         return <StaffDirectoryPage />;
       case 'settings':
@@ -463,9 +463,9 @@ export const App: React.FC = () => {
         if (!isPrivilegedAdminRole(user?.role_code)) {
           return (
             <AccessDeniedView
-              title="Security Log Book Locked"
-              pageName="Log Book"
-              message="Access to the Master Security Log Book is strictly restricted to System Administrators and Developers. Cryptographic audit trails are confidential."
+              title="Activity Log Restricted"
+              pageName="Activity Log"
+              message="Access to the Activity Log is restricted to System Administrators."
               onGoBack={() => useUIStore.getState().setActivePage('dashboard')}
             />
           );
@@ -486,12 +486,12 @@ export const App: React.FC = () => {
       <AnnouncementBanner />
 
       {/* Main Workspace Layout (Sidebar + Canvas) */}
-      <div className="flex-1 flex overflow-hidden min-w-0 min-h-0 bg-white dark:bg-[#141414]">
+      <div className="flex-1 flex overflow-y-hidden overflow-x-clip min-w-0 min-h-0 bg-white dark:bg-[#141414]">
         {/* 1. Enterprise Navigation Sidebar */}
         <Sidebar />
 
         {/* 2. Workspace Column */}
-        <div className="flex-1 flex flex-col h-full overflow-hidden min-w-0 bg-white dark:bg-[#141414]">
+        <div className="flex-1 flex flex-col h-full overflow-y-hidden overflow-x-clip min-w-0 bg-white dark:bg-[#141414]">
           {/* Top Command Navigation Header */}
           <header className="shrink-0 z-50 relative select-none bg-white dark:bg-[#141414]">
             <Topbar />
@@ -500,7 +500,7 @@ export const App: React.FC = () => {
           {/* Workspace Canvas Area with Suspense Fallback (pb-6 on mobile provides clean bottom breathing room) */}
           <main
             ref={mainRef}
-            className="workspace-canvas flex-1 overflow-y-auto bg-white dark:bg-[#141414] focus:outline-none transition-all duration-200 ease-out flex flex-col p-0 pb-6 lg:pb-0 min-w-0"
+            className="workspace-canvas flex-1 overflow-y-auto overflow-x-hidden bg-white dark:bg-[#141414] focus:outline-none transition-all duration-200 ease-out flex flex-col p-0 pb-6 lg:pb-0 min-w-0"
           >
             {!isLocked && (
               <PageTransition pageKey={activePage}>

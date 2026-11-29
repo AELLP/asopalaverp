@@ -161,14 +161,14 @@ export const Sidebar: React.FC = () => {
         {
           id: 'reports',
           label: 'Financial Reports',
-          description: 'Tally, Advances & CA Pack',
+          description: 'Auditor & manager reports',
           icon: FileSpreadsheet,
           permission: 'can_export_tally',
         },
         {
-          id: 'money-trail' as PageId,
-          label: 'Money Trail Forensics',
-          description: 'Sources & uses of every rupee',
+          id: 'moneytrail' as PageId,
+          label: 'Money Trail',
+          description: 'CEO, Founder & CA overview',
           icon: ArrowLeftRight,
           permission: 'can_export_tally',
         },
@@ -190,8 +190,8 @@ export const Sidebar: React.FC = () => {
           ? [
               {
                 id: 'audit' as PageId,
-                label: 'Security Log Book',
-                description: 'Tamper-proof audit ledger',
+                label: 'Activity Log',
+                description: 'User changes & login history',
                 icon: ShieldCheck,
               },
             ]

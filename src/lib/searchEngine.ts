@@ -439,11 +439,12 @@ export class GlobalSearchEngine {
       { title: 'Add New Expense', subtitle: 'Pay with Cash or UPI', page: 'new-voucher', hotkey: 'F2', tags: ['create', 'new', 'voucher', 'expense', 'bill', 'pay', 'invoice'] },
       { title: 'Cash Drawer & UPI', subtitle: 'Cash in drawer, UPI balance & passbook', page: 'treasury', hotkey: 'F4', tags: ['float', 'till', 'cash in hand', 'drawer', 'treasury', 'box'] },
       { title: 'Staff Advances', subtitle: 'Give and clear staff money advances', page: 'advances', hotkey: 'F7', tags: ['advance', 'iou', 'salary', 'staff loan', 'reimbursement'] },
-      { title: 'Financial Reports', subtitle: 'Tally Prime export, staff advances, CA & audit pack', page: 'reports', hotkey: 'Reports', tags: ['reports', 'tally', 'export', 'ca', 'auditor', 'chartered accountant', 'statement', 'tax', '40a3'] },
+      { title: 'Financial Reports', subtitle: 'Auditor & manager reports — cash passbook, vouchers, advances & Tally', page: 'reports', hotkey: 'Reports', tags: ['reports', 'tally', 'export', 'ca', 'auditor', 'chartered accountant', 'statement', 'tax', '40a3'] },
+      { title: 'Money Trail', subtitle: 'CEO, Founder & CA overview — runway, burn rate, suppliers & money flow', page: 'moneytrail', hotkey: 'Trail', tags: ['moneytrail', 'money trail', 'runway', 'burn', 'ceo', 'founder', 'ca', 'suppliers', 'cash flow', 'inflow', 'outflow'] },
       { title: 'All Expenses', subtitle: 'View and search all past bills & expenses', page: 'expenses', hotkey: 'F3', tags: ['ledger', 'register', 'table', 'export', 'csv', 'audit', 'bills'] },
       { title: 'Staff Directory', subtitle: 'Manage shop staff and PIN logins', page: 'staff', hotkey: 'F10', tags: ['staff', 'employee', 'cashier', 'user', 'role', 'pin'] },
       { title: 'Shop Settings', subtitle: 'Shop branches, categories and accounts', page: 'settings', hotkey: 'F11', tags: ['settings', 'config', 'categories', 'departments', 'branches', 'periods'] },
-      { title: 'Security Log Book', subtitle: 'Tamper-proof audit logs & activity ledger (Admin & Dev)', page: 'audit', hotkey: 'Logs', tags: ['audit', 'logs', 'security', 'history', 'telemetry', 'tamper', 'admin', 'dev'] },
+      { title: 'Activity Log', subtitle: 'View all user changes, bill edits, voids and login history', page: 'audit', hotkey: 'Logs', tags: ['audit', 'logs', 'security', 'history', 'admin', 'dev'] },
       { title: 'Search Everything', subtitle: 'Search all bills, people, notes and advances', page: 'search', hotkey: 'Ctrl+K', tags: ['search', 'query', 'find', 'everything'] },
     ];
 
