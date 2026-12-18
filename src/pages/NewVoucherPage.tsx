@@ -881,7 +881,7 @@ export const NewVoucherPage: React.FC = () => {
 
       setIsPreviewOpen(false);
       setSuccessVoucher(created);
-      refresh();
+      refresh(false);
       loadBalances();
     } catch (err: any) {
       console.error('Error creating voucher:', err);
@@ -1196,7 +1196,7 @@ export const NewVoucherPage: React.FC = () => {
               <div className="space-y-1 min-w-0">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-medium text-slate-700 dark:text-[#EDEDED]">
-                    Bill No. *
+                    Voucher No. *
                   </label>
                   <span className="text-[10px] font-mono text-emerald-600 dark:text-[#3ecf8e]">
                     Auto
@@ -1471,7 +1471,7 @@ export const NewVoucherPage: React.FC = () => {
                       <div className="space-y-1">
                         <div className="flex items-center justify-between">
                           <label className="block text-xs font-medium text-slate-700 dark:text-[#EDEDED]">
-                            Bill No. (Optional)
+                            Supplier Bill / Invoice No. (Optional)
                           </label>
                           {duplicateBillMatch && (
                             <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400 font-semibold flex items-center gap-1 select-none animate-in fade-in">

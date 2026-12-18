@@ -20,6 +20,7 @@ import {
   Clock,
   Store,  FileSpreadsheet,
   ArrowLeftRight,
+  ArchiveX,
 } from 'lucide-react';
 import {
   AppTableIcon,  AppSidebarExpandIcon,
@@ -188,6 +189,12 @@ export const Sidebar: React.FC = () => {
         },
         ...(isPrivilegedAdminRole(user?.role_code)
           ? [
+              {
+                id: 'voided-archive' as PageId,
+                label: 'Deleted & Voided',
+                description: 'Admin-only cancelled/deleted vault',
+                icon: ArchiveX,
+              },
               {
                 id: 'audit' as PageId,
                 label: 'Activity Log',

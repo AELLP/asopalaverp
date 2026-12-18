@@ -4,10 +4,11 @@ import { useAuthStore, isPrivilegedAdminRole } from '@/store/authStore';
 import { useBranchStore } from '@/store/branchStore';
 import { useUIStore } from '@/store/uiStore';
 import { useVoucherStore } from '@/store/voucherStore';
-import { erpService } from '@/lib/erpService';
+import { erpService, ExactFinancialSummary } from '@/lib/erpService';
 import { calculateDailyCashBalances } from '@/lib/dailyCashBalance';
+import { toPaise, fromPaise, roundINR, isOpeningBalanceEntry } from '@/lib/moneyMath';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
-import { formatINR, formatCompactINR, numberToWordsINR, formatDate, formatVoucherNumber, cn, triggerHaptic } from '@/lib/utils';
+import { formatINR, formatCompactINR, formatCleanINR, numberToWordsINR, formatDate, formatVoucherNumber, normalizeDateToYMD, cn, triggerHaptic } from '@/lib/utils';
 import { DailyEodTillModal } from '@/components/treasury/DailyEodTillModal';
 import { DailyCashDrawerStatement } from '@/components/treasury/DailyCashDrawerStatement';
 import { TreasuryPassbookTable } from '@/components/treasury/TreasuryPassbookTable';
@@ -71,6 +72,7 @@ export const CashDrawerTreasuryPage: React.FC = () => {
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
   
   const [isEodModalOpen, setIsEodModalOpen] = useState(false);
+  const [exactSummary, setExactSummary] = useState<ExactFinancialSummary | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -260,13 +262,13 @@ export const CashDrawerTreasuryPage: React.FC = () => {
     }
 
     if (selectedDayFilter) {
-      list = list.filter((l) => (l.created_at || '').trim().slice(0, 10) === selectedDayFilter.trim());
+      list = list.filter((l) => normalizeDateToYMD(l.created_at) === selectedDayFilter.trim());
     } else {
       if (dateBounds.start) {
-        list = list.filter((l) => (l.created_at || '').trim().slice(0, 10) >= dateBounds.start!);
+        list = list.filter((l) => normalizeDateToYMD(l.created_at) >= dateBounds.start!);
       }
       if (dateBounds.end) {
-        list = list.filter((l) => (l.created_at || '').trim().slice(0, 10) <= dateBounds.end!);
+        list = list.filter((l) => normalizeDateToYMD(l.created_at) <= dateBounds.end!);
       }
     }
 
@@ -306,31 +308,48 @@ export const CashDrawerTreasuryPage: React.FC = () => {
     return sorted;
   }, [allLedgerEntries, scopeFilter, ledgerWalletFilter, dateBounds, selectedDayFilter, ledgerSearch, sortBy]);
 
-  // Comprehensive Treasury Flow Summary (Top-ups, Inflow, Outflow, Net Position)
+  // Fetch server-exact summary for 100M+ row accuracy when branch or date bounds change
+  useEffect(() => {
+    if (isCashier) return;
+    let active = true;
+    const s = selectedDayFilter || dateBounds.start || null;
+    const e = selectedDayFilter || dateBounds.end || null;
+    erpService
+      .getExactFinancialSummary(selectedBranch, s, e)
+      .then((res) => {
+        if (active) setExactSummary(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [selectedBranch, selectedDayFilter, dateBounds.start, dateBounds.end, isCashier, allLedgerEntries.length]);
+
+  // Comprehensive Treasury Flow Summary (server-exact at 100M+ rows, integer-paise local fallback)
   const treasurySummary = useMemo(() => {
-    let totalCashIn = 0;
-    let totalCashOut = 0;
-    let totalUpiIn = 0;
-    let totalUpiOut = 0;
-    let totalFloatTopups = 0;
+    let totalCashInPaise = 0;
+    let totalCashOutPaise = 0;
+    let totalUpiInPaise = 0;
+    let totalUpiOutPaise = 0;
+    let totalFloatTopupsPaise = 0;
     let topupCount = 0;
     let cashTopupCount = 0;
     let upiTopupCount = 0;
-    let totalSafeDrops = 0;
+    let totalSafeDropsPaise = 0;
     let safeDropCount = 0;
-    let totalExpenses = 0;
+    let totalExpensesPaise = 0;
     let expenseCount = 0;
     let cashExpenseCount = 0;
-    let cashExpenseTotal = 0;
+    let cashExpenseTotalPaise = 0;
     let upiExpenseCount = 0;
-    let upiExpenseTotal = 0;
-    let totalAdjustments = 0;
+    let upiExpenseTotalPaise = 0;
+    let totalAdjustmentsPaise = 0;
     let adjustmentCount = 0;
     let creditCount = 0;
     let debitCount = 0;
 
     const entriesInScope = allLedgerEntries.filter((entry) => {
-      const d = (entry.created_at || '').trim().slice(0, 10);
+      const d = normalizeDateToYMD(entry.created_at);
       if (selectedDayFilter) return d === selectedDayFilter.trim();
       if (dateBounds.start && d < dateBounds.start) return false;
       if (dateBounds.end && d > dateBounds.end) return false;
@@ -338,69 +357,87 @@ export const CashDrawerTreasuryPage: React.FC = () => {
     });
 
     entriesInScope.forEach((entry) => {
-      const credit = Number(entry.credit_amount) || 0;
-      const debit = Number(entry.debit_amount) || 0;
+      const creditPaise = toPaise(entry.credit_amount);
+      const debitPaise = toPaise(entry.debit_amount);
       const isCash = entry.wallet_type === 'Cash' || !entry.wallet_type;
       const isUpi = entry.wallet_type === 'UPI';
 
-      const isOpeningEntry =
-        entry.reference_number === 'FLT-869729' ||
-        (entry.remarks && (entry.remarks.includes('Opening Cash Balance') || entry.remarks.includes('Oct Month Opening Balance')));
+      const isOpeningEntry = isOpeningBalanceEntry(entry);
 
-      if (credit > 0 && !isOpeningEntry) {
+      if (creditPaise > 0 && !isOpeningEntry) {
         creditCount++;
         if (isCash) {
-          totalCashIn += credit;
+          totalCashInPaise += creditPaise;
           cashTopupCount++;
         }
         if (isUpi) {
-          totalUpiIn += credit;
+          totalUpiInPaise += creditPaise;
           upiTopupCount++;
         }
       }
-      if (debit > 0) {
+      if (debitPaise > 0) {
         debitCount++;
         if (isCash) {
-          totalCashOut += debit;
+          totalCashOutPaise += debitPaise;
           if (entry.transaction_type === 'Expense_Voucher') {
             cashExpenseCount++;
-            cashExpenseTotal += debit;
+            cashExpenseTotalPaise += debitPaise;
           }
         }
         if (isUpi) {
-          totalUpiOut += debit;
+          totalUpiOutPaise += debitPaise;
           if (entry.transaction_type === 'Expense_Voucher') {
             upiExpenseCount++;
-            upiExpenseTotal += debit;
+            upiExpenseTotalPaise += debitPaise;
           }
         }
       }
 
-      if ((entry.transaction_type === 'Float_Topup' || (credit > 0 && !entry.transaction_type)) && !isOpeningEntry) {
+      if ((entry.transaction_type === 'Float_Topup' || (creditPaise > 0 && !entry.transaction_type)) && !isOpeningEntry) {
         topupCount++;
-        totalFloatTopups += credit;
+        totalFloatTopupsPaise += creditPaise;
       } else if (entry.transaction_type === 'Safe_Drop') {
         safeDropCount++;
-        totalSafeDrops += debit;
+        totalSafeDropsPaise += debitPaise;
       } else if (entry.transaction_type === 'Expense_Voucher') {
         expenseCount++;
-        totalExpenses += debit;
+        totalExpensesPaise += debitPaise;
       } else if (entry.transaction_type === 'Adjustment') {
         adjustmentCount++;
-        totalAdjustments += (credit || debit);
+        totalAdjustmentsPaise += (creditPaise || debitPaise);
       }
     });
+
+    const totalCashIn = exactSummary ? roundINR(exactSummary.flow.cash_inflow) : fromPaise(totalCashInPaise);
+    const totalCashOut = exactSummary ? roundINR(exactSummary.flow.cash_outflow) : fromPaise(totalCashOutPaise);
+    const totalUpiIn = exactSummary ? roundINR(exactSummary.flow.upi_inflow) : fromPaise(totalUpiInPaise);
+    const totalUpiOut = exactSummary ? roundINR(exactSummary.flow.upi_outflow) : fromPaise(totalUpiOutPaise);
+    const totalFloatTopups = exactSummary
+      ? roundINR(exactSummary.flow.sources.float_topup_cash + exactSummary.flow.sources.float_topup_upi)
+      : fromPaise(totalFloatTopupsPaise);
+    const totalSafeDrops = exactSummary
+      ? roundINR(exactSummary.flow.destinations.safe_drop_cash)
+      : fromPaise(totalSafeDropsPaise);
+    const cashExpenseTotal = exactSummary
+      ? roundINR(exactSummary.flow.destinations.expense_voucher_cash)
+      : fromPaise(cashExpenseTotalPaise);
+    const upiExpenseTotal = exactSummary
+      ? roundINR(exactSummary.flow.destinations.expense_voucher_upi)
+      : fromPaise(upiExpenseTotalPaise);
+    const totalExpenses = exactSummary
+      ? roundINR(exactSummary.flow.destinations.expense_voucher_cash + exactSummary.flow.destinations.expense_voucher_upi)
+      : fromPaise(totalExpensesPaise);
 
     return {
       totalCashIn,
       totalCashOut,
-      netCash: totalCashIn - totalCashOut,
+      netCash: roundINR(totalCashIn - totalCashOut),
       totalUpiIn,
       totalUpiOut,
-      netUpi: totalUpiIn - totalUpiOut,
-      totalMoneyIn: totalCashIn + totalUpiIn,
-      totalMoneyOut: totalCashOut + totalUpiOut,
-      netTotalFlow: totalCashIn + totalUpiIn - (totalCashOut + totalUpiOut),
+      netUpi: roundINR(totalUpiIn - totalUpiOut),
+      totalMoneyIn: roundINR(totalCashIn + totalUpiIn),
+      totalMoneyOut: roundINR(totalCashOut + totalUpiOut),
+      netTotalFlow: roundINR(totalCashIn + totalUpiIn - (totalCashOut + totalUpiOut)),
       totalFloatTopups,
       topupCount,
       cashTopupCount,
@@ -413,12 +450,12 @@ export const CashDrawerTreasuryPage: React.FC = () => {
       cashExpenseTotal,
       upiExpenseCount,
       upiExpenseTotal,
-      totalAdjustments,
+      totalAdjustments: fromPaise(totalAdjustmentsPaise),
       adjustmentCount,
       creditCount,
       debitCount,
     };
-  }, [allLedgerEntries, dateBounds, selectedDayFilter]);
+  }, [allLedgerEntries, dateBounds, selectedDayFilter, exactSummary]);
 
   const handleCopyRef = (refText: string) => {
     try {
@@ -686,53 +723,46 @@ export const CashDrawerTreasuryPage: React.FC = () => {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {/* KPI 1: Cash Drawer Balance */}
         <MetricCard
-          label="Cash Drawer Balance"
+          label="Cash Balance"
           value={
             <>
               <span className="sm:hidden">{formatCompactINR(currentCashBalance)}</span>
               <span className="hidden sm:inline">{formatINR(currentCashBalance)}</span>
             </>
           }
-          subValue="Verified Physical Drawer Cash"
-          badge="CASH TILL"
-          badgeColor="emerald"
+          subValue="Physical counter drawer"
           icon={Coins}
         />
 
         {/* KPI 2: UPI Float */}
         <MetricCard
-          label="UPI Float"
+          label="UPI Balance"
           value={
             <>
               <span className="sm:hidden">{formatCompactINR(currentUpiBalance)}</span>
               <span className="hidden sm:inline">{formatINR(currentUpiBalance)}</span>
             </>
           }
-          subValue="Verified Digital UPI Float"
-          badge="UPI"
-          badgeColor="blue"
+          subValue="Bank & QR float"
           icon={Building2}
         />
 
         {/* KPI 3: Cash Inflows (+ Credit) */}
         <MetricCard
-          label="Cash Inflows (Credits)"
+          label="Cash Inflows"
           value={
             <>
               <span className="sm:hidden">+{formatCompactINR(dailyCashSummary.periodInflows)}</span>
               <span className="hidden sm:inline">+{formatINR(dailyCashSummary.periodInflows)}</span>
             </>
           }
-          subValue={`${treasurySummary.cashTopupCount} cash additions in period`}
-          statusDotColor="#3ecf8e"
-          badge="FLOAT IN"
-          badgeColor="emerald"
+          subValue={`${treasurySummary.cashTopupCount} additions in period`}
           icon={TrendingUp}
         />
 
         {/* KPI 4: Cash Outflows (- Debit) */}
         <MetricCard
-          label="Cash Outflows (Debits)"
+          label="Cash Outflows"
           value={
             <>
               <span className="sm:hidden">-{formatCompactINR(dailyCashSummary.periodOutflows)}</span>
@@ -741,11 +771,9 @@ export const CashDrawerTreasuryPage: React.FC = () => {
           }
           subValue={
             treasurySummary.totalAdjustments > 0
-              ? `${treasurySummary.cashExpenseCount} cash vouchers (${formatCompactINR(treasurySummary.cashExpenseTotal)}) + adjustments`
-              : `${treasurySummary.cashExpenseCount} cash vouchers (${formatCompactINR(treasurySummary.cashExpenseTotal)})`
+              ? `${treasurySummary.cashExpenseCount} bills · ${formatCleanINR(treasurySummary.cashExpenseTotal)} + adj.`
+              : `${treasurySummary.cashExpenseCount} cash bills`
           }
-          badge="SPENT"
-          badgeColor="neutral"
           icon={Receipt}
         />
       </div>

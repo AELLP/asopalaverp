@@ -3,6 +3,14 @@ import { useAuthStore } from '@/store/authStore';
 import { useUIStore } from '@/store/uiStore';
 import { supabase } from '@/lib/supabase';
 import {
+  withNetworkTimeout,
+  isNetworkError,
+  getAdaptiveTimeoutMs,
+  isSchemaMissingRpcError,
+  isRpcMarkedUnavailable,
+  markRpcUnavailable,
+} from '@/lib/networkResilience';
+import {
   Eye,
   EyeOff,
   AlertCircle,
@@ -84,50 +92,85 @@ export const LoginPage: React.FC = () => {
     }
 
     try {
-      // 0. Primary Secure Server-Side RPC Verification (Zero Hash Leakage)
-      try {
-        const { data: rpcAuth, error: rpcAuthErr } = await supabase.rpc('verify_user_credentials', {
-          p_username_or_email: cleanUser,
-          p_plain_password: cleanPass,
-        });
+      let rpcNetworkFailure = false;
 
-        if (!rpcAuthErr && rpcAuth) {
-          if (rpcAuth.success && rpcAuth.user) {
-            setFailedAttemptsP(0);
-            setLockoutUntilP(null);
-            await login(rpcAuth.user);
-            showToast({
-              type: 'success',
-              title: `Welcome, ${rpcAuth.user.first_name || rpcAuth.user.username}!`,
-              message: `Signed in to Asopalav ERP (${rpcAuth.user.role_code || 'User'})`,
-            });
-            setIsLoading(false);
-            return;
-          } else if (rpcAuth.message && rpcAuth.message.includes('deactivated')) {
-            setError(rpcAuth.message);
-            showToast({ type: 'error', title: 'Account Deactivated', message: rpcAuth.message });
-            setIsLoading(false);
-            return;
+      // 0. Primary Secure Server-Side RPC Verification (Zero Hash Leakage) with bounded timeout
+      if (!isRpcMarkedUnavailable('verify_user_credentials')) {
+        try {
+          const { data: rpcAuth, error: rpcAuthErr } = await withNetworkTimeout(
+            Promise.resolve(
+              supabase.rpc('verify_user_credentials', {
+                p_username_or_email: cleanUser,
+                p_plain_password: cleanPass,
+              })
+            ),
+            getAdaptiveTimeoutMs(12000),
+            'Login RPC'
+          );
+
+          if (!rpcAuthErr && rpcAuth) {
+            if (rpcAuth.success && rpcAuth.user) {
+              setFailedAttemptsP(0);
+              setLockoutUntilP(null);
+              await login(rpcAuth.user);
+              showToast({
+                type: 'success',
+                title: `Welcome, ${rpcAuth.user.first_name || rpcAuth.user.username}!`,
+                message: `Signed in to Asopalav ERP (${rpcAuth.user.role_code || 'User'})`,
+              });
+              setIsLoading(false);
+              return;
+            } else if (rpcAuth.message && rpcAuth.message.includes('deactivated')) {
+              setError(rpcAuth.message);
+              showToast({ type: 'error', title: 'Account Deactivated', message: rpcAuth.message });
+              setIsLoading(false);
+              return;
+            }
+          } else if (rpcAuthErr) {
+            if (isNetworkError(rpcAuthErr)) {
+              rpcNetworkFailure = true;
+            } else if (isSchemaMissingRpcError(rpcAuthErr)) {
+              markRpcUnavailable('verify_user_credentials');
+            }
+          }
+        } catch (rpcEx) {
+          if (isNetworkError(rpcEx)) {
+            rpcNetworkFailure = true;
+          } else if (isSchemaMissingRpcError(rpcEx)) {
+            markRpcUnavailable('verify_user_credentials');
           }
         }
-      } catch (rpcEx) {
-        // Fallback to client query if RPC not yet deployed
       }
 
-      // 1. Fast User Query with Timeout Guarantee (Max 3.5s)
+      // 1. Fallback User Query with Slow-Internet-Safe Timeout (12s-20s)
       const queryPromise = supabase
         .from('app_users')
         .select('id, username, first_name, last_name, email, avatar_url, role_code, assigned_branches, avatar_initials, theme_preference, is_active, password_hash, lock_pin_hash')
         .or(`username.eq.${cleanUser},email.eq.${cleanUser}`)
         .limit(1);
 
+      const loginTimeoutMs = getAdaptiveTimeoutMs(12000);
       const timeoutPromise = new Promise<{ data: any[] | null; error: any }>((resolve) =>
-        setTimeout(() => resolve({ data: null, error: new Error('Network Timeout') }), 3500)
+        setTimeout(() => resolve({ data: null, error: new Error('Network Timeout') }), loginTimeoutMs)
       );
 
       const { data: dbUsers, error: dbError } = await Promise.race([queryPromise, timeoutPromise]);
 
-      if (dbError && dbError.message !== 'Network Timeout') {
+      if (dbError) {
+        if (isNetworkError(dbError) || rpcNetworkFailure) {
+          const msg =
+            typeof navigator !== 'undefined' && !navigator.onLine
+              ? 'You appear to be offline. Please reconnect to sign in.'
+              : 'Slow or unstable internet: Could not reach the authentication server in time. Please try again.';
+          setError(msg);
+          showToast({
+            type: 'warning',
+            title: 'Connection Issue',
+            message: msg,
+          });
+          setIsLoading(false);
+          return;
+        }
         console.warn('User query issue:', dbError);
       }
 

@@ -7,6 +7,15 @@ import { formatINR, normalizeBranchCode } from '@/lib/utils';
 
 // L-3 Fix: Use a ref-style flag that can be reset cleanly on HMR or teardown
 let activeChannel: ReturnType<typeof supabase.channel> | null = null;
+let walletRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleBranchWalletRefresh() {
+  if (walletRefreshTimer) return;
+  walletRefreshTimer = setTimeout(() => {
+    walletRefreshTimer = null;
+    useBranchStore.getState().fetchBranchesAndWallets(true);
+  }, 2500);
+}
 
 /**
  * Initializes Cloud Realtime WebSocket listeners across all ERP tables.
@@ -97,7 +106,6 @@ export function initRealtimeSync(allowedBranchIds: string[] = []) {
             // H-6: Suppress cross-branch financial toasts for restricted cashiers
             if (!shouldPassEvent(newVoucher.branch_id)) return;
             useVoucherStore.getState().addVoucherLocally(newVoucher);
-            useVoucherStore.getState().invalidateVouchers(newVoucher.branch_id);
             window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'INSERT', voucher: newVoucher } }));
             window.dispatchEvent(new Event('asopalav:wallet-updated'));
 
@@ -116,11 +124,19 @@ export function initRealtimeSync(allowedBranchIds: string[] = []) {
         (payload) => {
           if (payload.new) {
             const updatedVoucher = payload.new as ExpenseVoucher;
+            const prevStatus = (payload.old as Partial<ExpenseVoucher> | undefined)?.status;
             if (!shouldPassEvent(updatedVoucher.branch_id)) return;
             useVoucherStore.getState().updateVoucherLocally(updatedVoucher);
-            useVoucherStore.getState().invalidateVouchers(updatedVoucher.branch_id);
             window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'UPDATE', voucher: updatedVoucher } }));
             window.dispatchEvent(new Event('asopalav:wallet-updated'));
+
+            if (updatedVoucher.status === 'Voided' && prevStatus !== 'Voided') {
+              showToast({
+                type: 'warning',
+                title: 'Bill Cancelled / Voided',
+                message: `Bill #${updatedVoucher.voucher_number} (${formatINR(updatedVoucher.total_amount)}) was voided${updatedVoucher.voided_by_name ? ` by ${updatedVoucher.voided_by_name}` : ''}.`,
+              });
+            }
           }
         }
       )
@@ -134,7 +150,6 @@ export function initRealtimeSync(allowedBranchIds: string[] = []) {
             if (!shouldPassEvent(oldVoucher.branch_id)) return;
             if (oldVoucher.voucher_number) {
               useVoucherStore.getState().removeVoucherLocally(oldVoucher.voucher_number, oldVoucher.branch_id);
-              useVoucherStore.getState().invalidateVouchers(oldVoucher.branch_id);
               window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'DELETE', voucher: oldVoucher } }));
               window.dispatchEvent(new Event('asopalav:wallet-updated'));
 
@@ -195,7 +210,7 @@ export function initRealtimeSync(allowedBranchIds: string[] = []) {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'branches' },
         () => {
-          useBranchStore.getState().fetchBranchesAndWallets(true);
+          scheduleBranchWalletRefresh();
           useVoucherStore.getState().invalidateMasterData();
           window.dispatchEvent(new CustomEvent('asopalav:master-data-updated', { detail: { table: 'branches' } }));
         }
@@ -222,14 +237,14 @@ export function initRealtimeSync(allowedBranchIds: string[] = []) {
           window.dispatchEvent(new Event('asopalav:users-roles-updated'));
         }
       )
-      // 6. Live Ledger, Float Topups, Safe Drops, Closings — branch-scoped
+      // 6. Live Ledger, Float Topups, Safe Drops, Closings — branch-scoped (debounced to prevent refetch storms)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'wallet_ledger' },
         (payload) => {
           const rec = (payload.new || payload.old) as any;
           if (!shouldPassEvent(rec?.branch_id)) return;
-          useBranchStore.getState().fetchBranchesAndWallets(true);
+          scheduleBranchWalletRefresh();
           window.dispatchEvent(new Event('asopalav:ledger-updated'));
           window.dispatchEvent(new Event('asopalav:wallet-updated'));
         }
@@ -240,7 +255,7 @@ export function initRealtimeSync(allowedBranchIds: string[] = []) {
         (payload) => {
           const rec = (payload.new || payload.old) as any;
           if (!shouldPassEvent(rec?.branch_id)) return;
-          useBranchStore.getState().fetchBranchesAndWallets(true);
+          scheduleBranchWalletRefresh();
           window.dispatchEvent(new Event('asopalav:ledger-updated'));
           window.dispatchEvent(new Event('asopalav:wallet-updated'));
         }
@@ -251,7 +266,7 @@ export function initRealtimeSync(allowedBranchIds: string[] = []) {
         (payload) => {
           const rec = (payload.new || payload.old) as any;
           if (!shouldPassEvent(rec?.branch_id)) return;
-          useBranchStore.getState().fetchBranchesAndWallets(true);
+          scheduleBranchWalletRefresh();
           window.dispatchEvent(new Event('asopalav:ledger-updated'));
           window.dispatchEvent(new Event('asopalav:wallet-updated'));
         }
@@ -262,7 +277,7 @@ export function initRealtimeSync(allowedBranchIds: string[] = []) {
         (payload) => {
           const rec = (payload.new || payload.old) as any;
           if (!shouldPassEvent(rec?.branch_id)) return;
-          useBranchStore.getState().fetchBranchesAndWallets(true);
+          scheduleBranchWalletRefresh();
           window.dispatchEvent(new Event('asopalav:ledger-updated'));
           window.dispatchEvent(new Event('asopalav:wallet-updated'));
         }

@@ -36,6 +36,9 @@ const MoneyTrail = lazy(() =>
 const AuditLogPage = lazy(() =>
   import('@/pages/AuditLogPage').then((m) => ({ default: m.AuditLogPage }))
 );
+const VoidedArchivePage = lazy(() =>
+  import('@/pages/VoidedArchivePage').then((m) => ({ default: m.VoidedArchivePage }))
+);
 const StaffDirectoryPage = lazy(() =>
   import('@/pages/StaffDirectoryPage').then((m) => ({ default: m.StaffDirectoryPage }))
 );
@@ -83,19 +86,44 @@ const AccessDeniedView = lazy(() =>
 
 import { VALID_PAGES } from '@/store/uiStore';
 import { initRealtimeSync, teardownRealtimeSync } from '@/lib/realtimeSync';
+import { isSlowConnection } from '@/lib/networkResilience';
+import { useOfflineQueue } from '@/lib/offlineQueue';
 
-// Handle stale Vite dynamic import chunk 404s after new Vercel deployments
+// Handle stale Vite dynamic import chunk 404s safely (prevent reload loops on flaky/offline connections)
 if (typeof window !== 'undefined') {
   window.addEventListener('vite:preloadError', (event) => {
-    console.warn('Vite preload error detected. Reloading for fresh deployment assets...', event);
-    window.location.reload();
+    event.preventDefault();
+    if (navigator.onLine === false) {
+      showToast({
+        type: 'warning',
+        title: 'Offline — Page Unavailable',
+        message: 'Reconnect to load this screen for the first time.',
+      });
+      return;
+    }
+    const lastReload = Number(sessionStorage.getItem('asopalav_last_chunk_reload') || '0');
+    if (Date.now() - lastReload > 60000) {
+      sessionStorage.setItem('asopalav_last_chunk_reload', String(Date.now()));
+      console.warn('Vite preload error detected. Reloading for fresh deployment assets...', event);
+      window.location.reload();
+    } else {
+      showToast({
+        type: 'error',
+        title: 'Slow Network Loading Page',
+        message: 'Could not download page module. Please wait a moment and try opening it again.',
+      });
+    }
   });
 }
 
-// Prefetch high-frequency operational routes during browser idle time
+// Prefetch high-frequency operational routes during browser idle time (skip on slow 2G/3G links)
 const prefetchCoreRoutes = () => {
   if (typeof window !== 'undefined') {
+    if (isSlowConnection() || navigator.onLine === false) {
+      return;
+    }
     const prefetch = () => {
+      if (isSlowConnection() || navigator.onLine === false) return;
       import('@/pages/DashboardPage');
       import('@/pages/NewVoucherPage');
       import('@/pages/AllExpensesPage');
@@ -271,12 +299,14 @@ export const App: React.FC = () => {
     const handleFocus = () => {
       useAuthStore.getState().checkSessionExpiry();
       fetchBranchesAndWallets(false);
+      useOfflineQueue.getState().processSyncQueue();
     };
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         useAuthStore.getState().checkSessionExpiry();
         fetchBranchesAndWallets(false);
+        useOfflineQueue.getState().processSyncQueue();
       }
     };
 
@@ -471,6 +501,18 @@ export const App: React.FC = () => {
           );
         }
         return <AuditLogPage />;
+      case 'voided-archive':
+        if (!isPrivilegedAdminRole(user?.role_code)) {
+          return (
+            <AccessDeniedView
+              title="Deleted & Voided Vault Restricted"
+              pageName="Deleted & Voided Vault"
+              message="Access to Deleted & Voided Vouchers is restricted to Administrators."
+              onGoBack={() => useUIStore.getState().setActivePage('dashboard')}
+            />
+          );
+        }
+        return <VoidedArchivePage />;
       case 'notifications':
         return <DashboardPage />;
       case '404':

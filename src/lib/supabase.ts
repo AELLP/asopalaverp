@@ -1,5 +1,6 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { getStoredCloudConfig } from '@/store/cloudConfigStore';
+import { createResilientSupabaseFetch, getAdaptiveTimeoutMs } from '@/lib/networkResilience';
 
 const initialConfig = getStoredCloudConfig();
 
@@ -10,9 +11,21 @@ let currentUrl =
 let currentKey =
   initialConfig.supabasePublishableKey ||
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  import.meta.env.VITE_SUPABASE_ANON_KEY ||
   '';
 
-let clientInstance: SupabaseClient = createClient(currentUrl, currentKey);
+const createResilientClient = (url: string, key: string): SupabaseClient =>
+  createClient(url, key, {
+    global: {
+      fetch: createResilientSupabaseFetch(),
+    },
+    realtime: {
+      heartbeatIntervalMs: 15000,
+      timeout: getAdaptiveTimeoutMs(20000),
+    },
+  });
+
+let clientInstance: SupabaseClient = createResilientClient(currentUrl, currentKey);
 
 /**
  * Hot-reinitialize the Supabase client when runtime credentials change.
@@ -42,7 +55,7 @@ export const reinitializeSupabase = (url: string, key: string): SupabaseClient =
 
   currentUrl = trimmedUrl;
   currentKey = trimmedKey;
-  clientInstance = createClient(currentUrl, currentKey);
+  clientInstance = createResilientClient(currentUrl, currentKey);
   return clientInstance;
 };
 

@@ -11,6 +11,7 @@ export type PageId =
   | 'reports'
   | 'moneytrail'
   | 'audit'
+  | 'voided-archive'
   | 'staff'
   | 'settings'
   | 'profile'
@@ -26,6 +27,7 @@ export const VALID_PAGES: PageId[] = [
   'reports',
   'moneytrail',
   'audit',
+  'voided-archive',
   'staff',
   'settings',
   'profile',
@@ -40,6 +42,7 @@ export const normalizePageId = (p: string | null): PageId => {
   if (clean === 'cash' || clean === 'drawer' || clean === 'passbook' || clean === 'upi') return 'treasury';
   if (clean === 'advance' || clean === 'advances' || clean === 'staff-advances' || clean === 'staff_advances') return 'advances';
   if (clean === 'logs' || clean === 'logbook' || clean === 'security' || clean === 'audit-log') return 'audit';
+  if (clean === 'voided' || clean === 'deleted' || clean === 'voided-archive' || clean === 'deleted-vouchers' || clean === 'trash') return 'voided-archive';
   if (clean === 'users' || clean === 'directory' || clean === 'employees') return 'staff';
   if (clean === 'report' || clean === 'tally' || clean === 'financials') return 'reports';
   if (clean === 'moneytrail' || clean === 'money-trail' || clean === 'money_trail' || clean === 'trail' || clean === 'fund-flow' || clean === 'fundflow' || clean === 'funds') return 'moneytrail';

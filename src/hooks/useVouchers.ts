@@ -28,8 +28,10 @@ export function useVouchers() {
     const handleMasterUpdate = () => {
       fetchMasterData(true);
     };
-    const handleVouchersUpdate = () => {
-      fetchVouchers(currentBranchKey, true);
+    const handleVouchersUpdate = (e: Event) => {
+      const custom = e as CustomEvent<{ forceRefresh?: boolean }>;
+      // Local/Realtime mutations already patch useVoucherStore directly; only force-refetch if requested
+      fetchVouchers(currentBranchKey, Boolean(custom?.detail?.forceRefresh));
     };
 
     window.addEventListener('asopalav:master-data-updated', handleMasterUpdate);

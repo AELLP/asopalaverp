@@ -12,6 +12,7 @@
  */
 
 import { getStoredCloudConfig } from '@/store/cloudConfigStore';
+import { fetchWithTimeoutAndRetry, getAdaptiveTimeoutMs, isSlowConnection } from '@/lib/networkResilience';
 
 // Safe configuration retrieval
 export const getR2Config = () => {
@@ -102,7 +103,7 @@ export async function compressImageToBlob(
             width = maxWidth;
           } else {
             width = Math.round((width * maxHeight) / height);
-            maxHeight = height;
+            height = maxHeight;
           }
         }
 
@@ -176,7 +177,14 @@ export async function uploadToR2(
   let fileExt = 'webp';
 
   if (file instanceof File || file instanceof Blob) {
-    const compressed = await compressImageToBlob(file, 1600, 1600, 0.82);
+    // Use stronger compression when the device is on a slow 2G/3G/Save-Data network
+    const slowNet = isSlowConnection();
+    const compressed = await compressImageToBlob(
+      file,
+      slowNet ? 1200 : 1600,
+      slowNet ? 1200 : 1600,
+      slowNet ? 0.7 : 0.82
+    );
     contentType = compressed.contentType;
     fileExt = compressed.ext;
     uploadArrayBuffer = await compressed.blob.arrayBuffer();
@@ -231,17 +239,25 @@ export async function uploadToR2(
 
   const authorizationHeader = `${algorithm} Credential=${config.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
-  const res = await fetch(endpoint, {
-    method: 'PUT',
-    headers: {
-      Host: host,
-      'x-amz-date': amzDate,
-      'x-amz-content-sha256': payloadHash,
-      Authorization: authorizationHeader,
-      'Content-Type': contentType,
+  const res = await fetchWithTimeoutAndRetry(
+    endpoint,
+    {
+      method: 'PUT',
+      headers: {
+        'x-amz-date': amzDate,
+        'x-amz-content-sha256': payloadHash,
+        Authorization: authorizationHeader,
+        'Content-Type': contentType,
+      },
+      body: uploadArrayBuffer,
     },
-    body: uploadArrayBuffer,
-  });
+    {
+      timeoutMs: getAdaptiveTimeoutMs(30000),
+      maxRetries: 2,
+      retryable: true, // Safe: safeKey is unique per upload
+      baseDelayMs: 900,
+    }
+  );
 
   if (!res.ok) {
     const errText = await res.text();
@@ -323,15 +339,22 @@ export async function deleteFromR2(urlOrKey: string): Promise<boolean> {
 
     const authorizationHeader = `${algorithm} Credential=${config.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
-    const res = await fetch(endpoint, {
-      method: 'DELETE',
-      headers: {
-        Host: host,
-        'x-amz-date': amzDate,
-        'x-amz-content-sha256': payloadHash,
-        Authorization: authorizationHeader,
+    const res = await fetchWithTimeoutAndRetry(
+      endpoint,
+      {
+        method: 'DELETE',
+        headers: {
+          'x-amz-date': amzDate,
+          'x-amz-content-sha256': payloadHash,
+          Authorization: authorizationHeader,
+        },
       },
-    });
+      {
+        timeoutMs: getAdaptiveTimeoutMs(15000),
+        maxRetries: 1,
+        retryable: true,
+      }
+    );
 
     return res.ok || res.status === 204;
   } catch (err) {

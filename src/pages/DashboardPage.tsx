@@ -4,14 +4,15 @@ import { useAuthStore, isPrivilegedAdminRole } from '@/store/authStore';
 import { useBranchStore } from '@/store/branchStore';
 import { useUIStore } from '@/store/uiStore';
 import { useVouchers } from '@/hooks/useVouchers';
-import { erpService } from '@/lib/erpService';
+import { erpService, ExactFinancialSummary } from '@/lib/erpService';
 import { calculateDailyCashBalances, calculateDailyTreasuryBalances } from '@/lib/dailyCashBalance';
+import { sumINR, toPaise, fromPaise, roundINR, isOpeningBalanceEntry } from '@/lib/moneyMath';
 import { StaffAdvance, WalletLedger, VoucherSplit, SecurityAuditLog } from '@/types/database';
 import { VoucherTable } from '@/components/vouchers/VoucherTable';
 import { MetricCard } from '@/components/ui/MetricCard';
 import { DateRangePicker } from '@/components/ui/DateRangePicker';
 import { SegmentedControl } from '@/components/ui';
-import { formatINR, formatCompactINR, cn, triggerHaptic, normalizeBranchCode, normalizeDateToYMD } from '@/lib/utils';
+import { formatINR, formatCompactINR, formatCleanINR, cn, triggerHaptic, normalizeBranchCode, normalizeDateToYMD } from '@/lib/utils';
 import { getLocalAuditLogs } from '@/lib/audit';
 import { showToast } from '@/components/ui/ToastContainer';
 import {
@@ -126,6 +127,7 @@ export const DashboardPage: React.FC = () => {
   const [isPeriodLocked, setIsPeriodLocked] = useState(false);
   const [splitsMap, setSplitsMap] = useState<Record<string, VoucherSplit[]>>({});
   const [isDuplicateModalOpen, setIsDuplicateModalOpen] = useState(false);
+  const [exactSummary, setExactSummary] = useState<ExactFinancialSummary | null>(null);
 
   // Branch-Scoped Vouchers for Radar (Cashier only scans their own counter bills to save memory)
   const branchScopedVouchers = useMemo(() => {
@@ -365,21 +367,60 @@ export const DashboardPage: React.FC = () => {
     };
   }, [filteredVouchers]);
 
-  // Core Metrics calculation
+  // Fetch 100M-scale server-side exact summary whenever branch or date bounds change
+  useEffect(() => {
+    let active = true;
+    if (!selectedBranchId) return;
+    if (selectedBranchId !== 'ALL' && !isBranchAllowed(selectedBranchId)) return;
+    erpService
+      .getExactFinancialSummary(selectedBranchId, tableStartDate || null, tableEndDate || null)
+      .then((res) => {
+        if (active) setExactSummary(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [selectedBranchId, tableStartDate, tableEndDate, isBranchAllowed, vouchers.length, ledgerEntries.length]);
+
+  // Core Metrics calculation (server-exact at 100M+ rows when RPC deployed, integer-paise local fallback)
   const metrics = useMemo(() => {
+    if (exactSummary && selectedMode === 'ALL') {
+      return {
+        totalSpend: roundINR(exactSummary.vouchers.approved_total),
+        cashSpend: roundINR(exactSummary.vouchers.approved_cash),
+        upiSpend: roundINR(exactSummary.vouchers.approved_upi),
+        cashPaid: roundINR(exactSummary.vouchers.approved_cash),
+        upiPaid: roundINR(exactSummary.vouchers.approved_upi),
+        totalBills: Number(exactSummary.vouchers.approved_count || 0),
+        cashBills: filteredVouchers.filter(
+          (v) =>
+            v.status !== 'Voided' &&
+            v.status !== 'Pending_Approval' &&
+            v.payment_type !== 'Advance_Settlement' &&
+            v.payment_method === 'Physical_Cash'
+        ).length,
+        upiBills: filteredVouchers.filter(
+          (v) =>
+            v.status !== 'Voided' &&
+            v.status !== 'Pending_Approval' &&
+            v.payment_type !== 'Advance_Settlement' &&
+            v.payment_method === 'Online_UPI'
+        ).length,
+      };
+    }
+
     const active = filteredVouchers.filter(
       (v) =>
         v.status !== 'Voided' &&
         v.status !== 'Pending_Approval' &&
         v.payment_type !== 'Advance_Settlement'
     );
-    const totalSpend = active.reduce((acc, curr) => acc + (Number(curr.total_amount) || 0), 0);
-    const cashSpend = active
-      .filter((v) => v.payment_method === 'Physical_Cash')
-      .reduce((acc, curr) => acc + (Number(curr.total_amount) || 0), 0);
-    const upiSpend = active
-      .filter((v) => v.payment_method === 'Online_UPI')
-      .reduce((acc, curr) => acc + (Number(curr.total_amount) || 0), 0);
+    const totalSpend = sumINR(active.map((curr) => curr.total_amount));
+    const cashList = active.filter((v) => v.payment_method === 'Physical_Cash');
+    const upiList = active.filter((v) => v.payment_method === 'Online_UPI');
+    const cashSpend = sumINR(cashList.map((curr) => curr.total_amount));
+    const upiSpend = sumINR(upiList.map((curr) => curr.total_amount));
 
     return {
       totalSpend,
@@ -388,71 +429,79 @@ export const DashboardPage: React.FC = () => {
       cashPaid: cashSpend,
       upiPaid: upiSpend,
       totalBills: active.length,
-      cashBills: active.filter((v) => v.payment_method === 'Physical_Cash').length,
-      upiBills: active.filter((v) => v.payment_method === 'Online_UPI').length,
+      cashBills: cashList.length,
+      upiBills: upiList.length,
     };
-  }, [filteredVouchers]);
+  }, [filteredVouchers, exactSummary, selectedMode]);
 
-  // Inflow Metrics
+  // Inflow Metrics (server-exact when available, integer-paise local fallback)
   const inflowMetrics = useMemo(() => {
-    let totalInflow = 0;
-    let cashInflow = 0;
+    if (exactSummary && selectedMode === 'ALL') {
+      return {
+        totalInflow: roundINR(exactSummary.flow.total_inflow),
+        cashInflow: roundINR(exactSummary.flow.cash_inflow),
+        cashCount: filteredLedger.filter((e) => !isOpeningBalanceEntry(e) && Number(e.credit_amount) > 0 && e.wallet_type !== 'UPI').length,
+        upiInflow: roundINR(exactSummary.flow.upi_inflow),
+        upiCount: filteredLedger.filter((e) => !isOpeningBalanceEntry(e) && Number(e.credit_amount) > 0 && e.wallet_type === 'UPI').length,
+      };
+    }
+
+    let totalInflowPaise = 0;
+    let cashInflowPaise = 0;
     let cashCount = 0;
-    let upiInflow = 0;
+    let upiInflowPaise = 0;
     let upiCount = 0;
 
     filteredLedger.forEach((entry) => {
-      const isOpeningEntry =
-        entry.reference_number === 'FLT-869729' ||
-        (entry.remarks && (entry.remarks.includes('Opening Cash Balance') || entry.remarks.includes('Oct Month Opening Balance')));
-      if (isOpeningEntry) return;
+      if (isOpeningBalanceEntry(entry)) return;
 
-      const credit = Number(entry.credit_amount) || 0;
-      if (credit > 0) {
-        totalInflow += credit;
+      const creditPaise = toPaise(entry.credit_amount);
+      if (creditPaise > 0) {
+        totalInflowPaise += creditPaise;
         if (entry.wallet_type === 'UPI') {
-          upiInflow += credit;
+          upiInflowPaise += creditPaise;
           upiCount++;
         } else {
-          cashInflow += credit;
+          cashInflowPaise += creditPaise;
           cashCount++;
         }
       }
     });
 
     return {
-      totalInflow,
-      cashInflow,
+      totalInflow: fromPaise(totalInflowPaise),
+      cashInflow: fromPaise(cashInflowPaise),
       cashCount,
-      upiInflow,
+      upiInflow: fromPaise(upiInflowPaise),
       upiCount,
     };
-  }, [filteredLedger]);
+  }, [filteredLedger, exactSummary, selectedMode]);
 
-  // Staff Advance Aging (0-7 days, 8-15 days, 15+ days salary deduction alert)
+  // Staff Advance Aging (0-7 days, 8-15 days, 15+ days salary deduction alert, integer-paise exact)
   const advanceAging = useMemo(() => {
     const now = new Date();
     const pending = advances.filter((a) => a.status === 'Active_Unsettled' || a.status === 'Flagged_Salary_Deduction');
 
-    let bracket0to7 = 0;
-    let bracket8to15 = 0;
-    let bracket15Plus = 0;
+    let bracket0to7P = 0;
+    let bracket8to15P = 0;
+    let bracket15PlusP = 0;
 
     pending.forEach((a) => {
-      const created = new Date(a.advance_date || a.created_at || now);
+      const ymd = normalizeDateToYMD(a.advance_date || a.created_at) || format(now, 'yyyy-MM-dd');
+      const created = new Date(`${ymd}T12:00:00`);
       const diffDays = Math.floor((now.getTime() - created.getTime()) / (1000 * 60 * 60 * 24));
-      const balance = Number(a.unsettled_balance) || 0;
+      const balanceP = toPaise(a.unsettled_balance);
 
-      if (diffDays <= 7) bracket0to7 += balance;
-      else if (diffDays <= 15) bracket8to15 += balance;
-      else bracket15Plus += balance;
+      if (diffDays <= 7) bracket0to7P += balanceP;
+      else if (diffDays <= 15) bracket8to15P += balanceP;
+      else bracket15PlusP += balanceP;
     });
 
     return {
-      bracket0to7,
-      bracket8to15,
-      bracket15Plus,
-      totalUnsettled: bracket0to7 + bracket8to15 + bracket15Plus,
+      bracket0to7: fromPaise(bracket0to7P),
+      bracket8to15: fromPaise(bracket8to15P),
+      bracket15Plus: fromPaise(bracket15PlusP),
+      totalUnsettled: fromPaise(bracket0to7P + bracket8to15P + bracket15PlusP),
       pendingCount: pending.length,
     };
   }, [advances]);
@@ -463,8 +512,11 @@ export const DashboardPage: React.FC = () => {
   }, [filteredVouchers]);
 
   const voidedTotal = useMemo(() => {
-    return voidedVouchers.reduce((acc, curr) => acc + (Number(curr.total_amount) || 0), 0);
-  }, [voidedVouchers]);
+    if (exactSummary && selectedMode === 'ALL') {
+      return roundINR(exactSummary.vouchers.voided_total);
+    }
+    return sumINR(voidedVouchers.map((curr) => curr.total_amount));
+  }, [voidedVouchers, exactSummary, selectedMode]);
 
   const duplicateRiskTotal = useMemo(() => {
     return duplicateClusters.reduce((acc, curr) => acc + (curr.totalAtRiskAmount || 0), 0);
@@ -557,33 +609,33 @@ export const DashboardPage: React.FC = () => {
     const currentYear = now.getFullYear();
     const currentMonth = now.getMonth();
     const currentDay = now.getDate();
+    const curMonthPrefix = format(now, 'yyyy-MM');
+
+    const prevDate = new Date(currentYear, currentMonth - 1, 1);
+    const prevMonthPrefix = format(prevDate, 'yyyy-MM');
 
     const currentMtdVouchers = vouchers.filter((v) => {
       if (v.status === 'Voided' || v.status === 'Pending_Approval' || v.payment_type === 'Advance_Settlement') return false;
-      const d = new Date(v.payment_date || v.created_at);
-      return d.getFullYear() === currentYear && d.getMonth() === currentMonth && d.getDate() <= currentDay;
+      const vDate = normalizeDateToYMD(v.payment_date || v.created_at);
+      return vDate.startsWith(curMonthPrefix) && Number(vDate.slice(8, 10)) <= currentDay;
     });
-    const currentMtdSpend = currentMtdVouchers.reduce((sum, v) => sum + (Number(v.total_amount) || 0), 0);
-
-    const prevDate = new Date(currentYear, currentMonth - 1, 1);
-    const prevYear = prevDate.getFullYear();
-    const prevMonth = prevDate.getMonth();
+    const currentMtdSpend = sumINR(currentMtdVouchers.map((v) => v.total_amount));
 
     const prevMtdVouchers = vouchers.filter((v) => {
       if (v.status === 'Voided' || v.status === 'Pending_Approval' || v.payment_type === 'Advance_Settlement') return false;
-      const d = new Date(v.payment_date || v.created_at);
-      return d.getFullYear() === prevYear && d.getMonth() === prevMonth && d.getDate() <= currentDay;
+      const vDate = normalizeDateToYMD(v.payment_date || v.created_at);
+      return vDate.startsWith(prevMonthPrefix) && Number(vDate.slice(8, 10)) <= currentDay;
     });
-    const prevMtdSpend = prevMtdVouchers.reduce((sum, v) => sum + (Number(v.total_amount) || 0), 0);
+    const prevMtdSpend = sumINR(prevMtdVouchers.map((v) => v.total_amount));
 
     const prevFullMonthVouchers = vouchers.filter((v) => {
       if (v.status === 'Voided' || v.status === 'Pending_Approval' || v.payment_type === 'Advance_Settlement') return false;
-      const d = new Date(v.payment_date || v.created_at);
-      return d.getFullYear() === prevYear && d.getMonth() === prevMonth;
+      const vDate = normalizeDateToYMD(v.payment_date || v.created_at);
+      return vDate.startsWith(prevMonthPrefix);
     });
-    const prevFullMonthSpend = prevFullMonthVouchers.reduce((sum, v) => sum + (Number(v.total_amount) || 0), 0);
+    const prevFullMonthSpend = sumINR(prevFullMonthVouchers.map((v) => v.total_amount));
 
-    const deltaAmount = currentMtdSpend - prevMtdSpend;
+    const deltaAmount = roundINR(currentMtdSpend - prevMtdSpend);
     const deltaPercent = prevMtdSpend > 0 ? Math.round(((currentMtdSpend - prevMtdSpend) / prevMtdSpend) * 100) : 0;
 
     return {
@@ -687,7 +739,7 @@ export const DashboardPage: React.FC = () => {
       .map(([name, stat], idx) => ({
         name,
         count: stat.count,
-        amount: stat.amount,
+        amount: roundINR(stat.amount),
         percentage: metrics.totalSpend > 0 ? Math.round((stat.amount / metrics.totalSpend) * 100) : 0,
         color: catPalette[idx % catPalette.length],
       }))
@@ -894,40 +946,33 @@ export const DashboardPage: React.FC = () => {
             {/* Cashier Shift KPIs: 4 Pure Physical Till Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <MetricCard
-                label="Day Opening Cash Float"
+                label="Opening Cash"
                 value={formatINR(dailyCashSummary.periodOpening)}
-                subValue="Starting cash in till"
-                badge="OPENING"
-                badgeColor="neutral"
+                subValue="Starting till float"
                 icon={Wallet}
               />
 
               <MetricCard
-                label="Cash Inflows (Added Today)"
+                label="Cash Inflows"
                 value={`+${formatINR(dailyCashSummary.periodInflows)}`}
-                subValue={`${inflowMetrics.cashCount} top-ups / injections`}
-                statusDotColor="#3ecf8e"
-                badge="FLOAT IN"
-                badgeColor="emerald"
+                subValue={`${inflowMetrics.cashCount} additions today`}
                 icon={Coins}
               />
 
               <MetricCard
-                label="Cash Vouchers Paid (Today)"
+                label="Cash Vouchers Paid"
                 value={`-${formatINR(dailyCashSummary.periodOutflows)}`}
-                subValue={`${metrics.cashBills} cash vouchers created`}
-                badge="PAID OUT"
-                badgeColor="neutral"
+                subValue={`${metrics.cashBills} cash bills`}
                 icon={Receipt}
               />
 
               <MetricCard
-                label="Expected Cash in Drawer"
+                label="Expected Cash"
                 value={formatINR(dailyCashSummary.currentWalletCash)}
-                subValue="Must match drawer cash count"
-                statusDotColor={isLowFloatAlert ? '#ef4444' : '#3ecf8e'}
-                badge={isLowFloatAlert ? 'LOW FLOAT' : 'IN TILL'}
-                badgeColor={isLowFloatAlert ? 'amber' : 'emerald'}
+                subValue="Physical counter till"
+                statusDotColor={isLowFloatAlert ? '#ef4444' : undefined}
+                badge={isLowFloatAlert ? 'LOW FLOAT' : undefined}
+                badgeColor={isLowFloatAlert ? 'amber' : 'neutral'}
                 icon={TrendingUp}
               />
             </div>
@@ -1183,43 +1228,36 @@ export const DashboardPage: React.FC = () => {
             {/* Store Liquidity & Balancing (4 Dual-Mode Cards) */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <MetricCard
-                label="Day Opening Balance"
+                label="Opening Balance"
                 value={formatINR(treasuryBreakdown.total.opening)}
-                subValue={`Cash: ${formatINR(treasuryBreakdown.cash.opening)} | UPI: ${formatINR(treasuryBreakdown.upi.opening)}`}
-                badge="OPENING"
-                badgeColor="neutral"
+                subValue={`Cash ${formatCleanINR(treasuryBreakdown.cash.opening)} · UPI ${formatCleanINR(treasuryBreakdown.upi.opening)}`}
                 icon={Wallet}
                 onClick={() => setActivePage('treasury')}
               />
 
               <MetricCard
-                label="Day Inflows (Credits)"
+                label="Inflows"
                 value={`+${formatINR(treasuryBreakdown.total.inflow)}`}
-                subValue={`Cash: +${formatINR(treasuryBreakdown.cash.inflow)} | UPI: +${formatINR(treasuryBreakdown.upi.inflow)}`}
-                statusDotColor="#3ecf8e"
-                badge="INFLOW"
-                badgeColor="emerald"
+                subValue={`Cash ${formatCleanINR(treasuryBreakdown.cash.inflow)} · UPI ${formatCleanINR(treasuryBreakdown.upi.inflow)}`}
                 icon={Coins}
                 onClick={() => setActivePage('treasury')}
               />
 
               <MetricCard
-                label="Total Spent in Period"
+                label="Outflows"
                 value={`-${formatINR(treasuryBreakdown.total.outflow)}`}
-                subValue={`Cash: -${formatINR(treasuryBreakdown.cash.outflow)} | UPI: -${formatINR(treasuryBreakdown.upi.outflow)}`}
-                badge="PAID OUT"
-                badgeColor="neutral"
+                subValue={`Cash ${formatCleanINR(treasuryBreakdown.cash.outflow)} · UPI ${formatCleanINR(treasuryBreakdown.upi.outflow)}`}
                 icon={Receipt}
                 onClick={() => setActivePage('expenses')}
               />
 
               <MetricCard
-                label="Closing Store Liquidity"
+                label="Closing Liquidity"
                 value={formatINR(treasuryBreakdown.total.closing)}
-                subValue={`Cash: ${formatINR(treasuryBreakdown.cash.closing)} | UPI: ${formatINR(treasuryBreakdown.upi.closing)}`}
-                statusDotColor={isLowFloatAlert ? '#ef4444' : '#3ecf8e'}
-                badge={isLowFloatAlert ? 'LOW FLOAT' : 'REMAINING'}
-                badgeColor={isLowFloatAlert ? 'amber' : 'emerald'}
+                subValue={`Cash ${formatCleanINR(treasuryBreakdown.cash.closing)} · UPI ${formatCleanINR(treasuryBreakdown.upi.closing)}`}
+                statusDotColor={isLowFloatAlert ? '#ef4444' : undefined}
+                badge={isLowFloatAlert ? 'LOW FLOAT' : undefined}
+                badgeColor={isLowFloatAlert ? 'amber' : 'neutral'}
                 icon={Building2}
                 onClick={() => setActivePage('treasury')}
               />
@@ -1440,81 +1478,69 @@ export const DashboardPage: React.FC = () => {
                 {/* 4 Metric Cards Telemetry Matrix: Dual Cash & UPI Day/Period Balance Architecture */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                   <MetricCard
-                    label={timeRange === 'today' ? "Day Opening Balance" : "Period Opening Balance"}
+                    label={timeRange === 'today' ? "Opening Balance" : "Period Opening"}
                     value={timeRange === 'today' ? formatINR(treasuryBreakdown.total.opening) : formatINR(dailyCashSummary.periodOpening)}
                     subValue={
                       timeRange === 'today'
-                        ? `Cash: ${formatINR(treasuryBreakdown.cash.opening)} | UPI: ${formatINR(treasuryBreakdown.upi.opening)}`
-                        : `Starting cash in till (${tableStartDate || 'Start'})`
+                        ? `Cash ${formatCleanINR(treasuryBreakdown.cash.opening)} · UPI ${formatCleanINR(treasuryBreakdown.upi.opening)}`
+                        : `Cash start (${tableStartDate || 'Start'})`
                     }
-                    badge="OPENING"
-                    badgeColor="neutral"
                     icon={Wallet}
                     onClick={() => setActivePage('treasury')}
                   />
 
                   <MetricCard
-                    label={timeRange === 'today' ? "Day Inflow (Credits)" : "Period Inflow (Credits)"}
+                    label={timeRange === 'today' ? "Inflows" : "Period Inflows"}
                     value={timeRange === 'today' ? `+${formatINR(treasuryBreakdown.total.inflow)}` : `+${formatINR(inflowMetrics.totalInflow)}`}
                     subValue={
                       timeRange === 'today'
-                        ? `Cash: +${formatINR(treasuryBreakdown.cash.inflow)} | UPI: +${formatINR(treasuryBreakdown.upi.inflow)}`
-                        : `Cash: +${formatCompactINR(inflowMetrics.cashInflow)} | UPI: +${formatCompactINR(inflowMetrics.upiInflow)} (${inflowMetrics.cashCount + inflowMetrics.upiCount} additions)`
+                        ? `Cash ${formatCleanINR(treasuryBreakdown.cash.inflow)} · UPI ${formatCleanINR(treasuryBreakdown.upi.inflow)}`
+                        : `${inflowMetrics.cashCount + inflowMetrics.upiCount} additions · Cash ${formatCleanINR(inflowMetrics.cashInflow)}`
                     }
-                    statusDotColor="#3ecf8e"
-                    badge="INFLOW"
-                    badgeColor="emerald"
                     icon={Coins}
                     onClick={() => setActivePage('treasury')}
                   />
 
                   <MetricCard
-                    label={timeRange === 'today' ? "Total Pay Today" : "Total Period Outflow"}
+                    label={timeRange === 'today' ? "Paid Out" : "Period Outflow"}
                     value={timeRange === 'today' ? `-${formatINR(treasuryBreakdown.total.outflow)}` : `-${formatINR(metrics.totalSpend)}`}
                     subValue={
                       timeRange === 'today'
-                        ? `Cash: -${formatINR(treasuryBreakdown.cash.outflow)} | UPI: -${formatINR(treasuryBreakdown.upi.outflow)}`
-                        : `Cash: -${formatCompactINR(metrics.cashSpend)} | UPI: -${formatCompactINR(metrics.upiSpend)} (${metrics.totalBills} bills)`
+                        ? `Cash ${formatCleanINR(treasuryBreakdown.cash.outflow)} · UPI ${formatCleanINR(treasuryBreakdown.upi.outflow)}`
+                        : `${metrics.totalBills} bills · Cash ${formatCleanINR(metrics.cashSpend)}`
                     }
-                    badge="PAID OUT"
-                    badgeColor="neutral"
                     icon={Receipt}
                     onClick={() => setActivePage('expenses')}
                   />
 
                   <MetricCard
-                    label={timeRange === 'today' ? "Remaining Balance as per Today" : "Period Closing Balance"}
+                    label={timeRange === 'today' ? "Remaining Balance" : "Closing Balance"}
                     value={timeRange === 'today' ? formatINR(treasuryBreakdown.total.closing) : formatINR(dailyCashSummary.periodClosing)}
                     subValue={
                       timeRange === 'today'
-                        ? `Cash: ${formatINR(treasuryBreakdown.cash.closing)} | UPI: ${formatINR(treasuryBreakdown.upi.closing)}`
-                        : `Ending cash in drawer (${tableEndDate || 'Today'})`
+                        ? `Cash ${formatCleanINR(treasuryBreakdown.cash.closing)} · UPI ${formatCleanINR(treasuryBreakdown.upi.closing)}`
+                        : `Drawer closing (${tableEndDate || 'Today'})`
                     }
-                    statusDotColor={isLowFloatAlert ? '#ef4444' : '#3ecf8e'}
-                    badge={timeRange === 'today' ? (isLowFloatAlert ? 'LOW FLOAT' : 'REMAINING') : 'CLOSING'}
-                    badgeColor={isLowFloatAlert ? 'amber' : 'emerald'}
+                    statusDotColor={isLowFloatAlert ? '#ef4444' : undefined}
+                    badge={timeRange === 'today' && isLowFloatAlert ? 'LOW FLOAT' : undefined}
+                    badgeColor={isLowFloatAlert ? 'amber' : 'neutral'}
                     icon={Building2}
                     onClick={() => setActivePage('treasury')}
                   />
                 </div>
 
                 {/* Department-Wise Spending Tracking */}
-                <div className="p-4 sm:p-5 bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424] rounded-[12px] space-y-4 shadow-sm">
-                  <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-[#242424]">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-7 h-7 rounded-[6px] bg-slate-100 dark:bg-[#1f1f1f] border border-slate-200 dark:border-[#2e2e2e] text-slate-600 dark:text-[#A1A1A1] flex items-center justify-center shrink-0">
-                        <Layers className="w-4 h-4 text-[#3ecf8e]" />
-                      </div>
-                      <h3 className="text-sm font-medium tracking-tight text-slate-900 dark:text-white font-sans flex items-center gap-2">
-                        <span>Department Cost-Center Spending Tracking</span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e]">
-                          Ranked by Outflow
-                        </span>
+                <div className="p-4 sm:p-5 bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424] rounded-[8px] space-y-3.5 shadow-2xs">
+                  <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-[#242424]">
+                    <div className="flex items-center gap-2">
+                      <Layers className="w-4 h-4 text-[#3ecf8e] shrink-0" />
+                      <h3 className="text-sm font-medium tracking-tight text-slate-900 dark:text-white font-sans">
+                        Cost Centers
                       </h3>
                     </div>
 
-                    <span className="px-2.5 py-1 rounded-[4px] bg-slate-100 dark:bg-[#1f1f1f] border border-slate-200 dark:border-[#2e2e2e] font-mono text-xs font-semibold text-slate-900 dark:text-white tabular-nums shrink-0">
-                      {departmentStats.length} Cost Centers
+                    <span className="font-mono text-xs text-slate-500 dark:text-[#8c8c8c] tabular-nums shrink-0">
+                      {departmentStats.length} active
                     </span>
                   </div>
 
@@ -1933,9 +1959,20 @@ export const DashboardPage: React.FC = () => {
                       </p>
                     </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded-[4px] bg-rose-500/10 text-rose-600 dark:text-rose-400 font-mono text-xs font-semibold">
-                    {voidedVouchers.length} Bills
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-[4px] bg-rose-500/10 text-rose-600 dark:text-rose-400 font-mono text-xs font-semibold">
+                      {voidedVouchers.length} Bills
+                    </span>
+                    {isRealAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setActivePage('voided-archive')}
+                        className="px-2.5 py-1 rounded-[5px] border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-[11px] font-medium transition-colors cursor-pointer"
+                      >
+                        Open Deleted Vault →
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {voidedVouchers.length === 0 ? (

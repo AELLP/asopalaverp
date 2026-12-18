@@ -158,11 +158,11 @@ export const useBranchStore = create<BranchState>((set, get) => ({
           supabase.from('branch_wallets').select('*'),
         ]);
 
-        let mergedBranches = bRes.data && bRes.data.length > 0 ? bRes.data : [...DEFAULT_BRANCHES];
+        let mergedBranches = bRes.data && bRes.data.length > 0 ? bRes.data : (get().branches.length > 0 ? get().branches : [...DEFAULT_BRANCHES]);
         set({ branches: mergedBranches });
 
         const walletMap: Record<string, BranchWallet> = {};
-        if (wRes.data && wRes.data.length > 0) {
+        if (!wRes.error && wRes.data && wRes.data.length > 0) {
           wRes.data.forEach((w) => {
             walletMap[w.branch_id] = w;
             walletMap[normalizeBranchCode(w.branch_id)] = w;
@@ -188,9 +188,32 @@ export const useBranchStore = create<BranchState>((set, get) => ({
               localStorage.setItem('asopalav_wallet_ALL', JSON.stringify(allWallet));
             } catch {}
           }
+          set({ wallets: walletMap, lastFetched: Date.now() });
+        } else if (Object.keys(get().wallets).length === 0 && typeof window !== 'undefined') {
+          // Restore from localStorage if DB query failed/timed out and memory store is empty
+          const fallbackMap: Record<string, BranchWallet> = {};
+          mergedBranches.forEach((b) => {
+            try {
+              const raw =
+                localStorage.getItem(`asopalav_wallet_${b.branch_id}`) ||
+                localStorage.getItem(`asopalav_wallet_${normalizeBranchCode(b.branch_id)}`);
+              if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed) {
+                  fallbackMap[b.branch_id] = parsed;
+                  fallbackMap[normalizeBranchCode(b.branch_id)] = parsed;
+                }
+              }
+            } catch {}
+          });
+          try {
+            const rawAll = localStorage.getItem('asopalav_wallet_ALL');
+            if (rawAll) fallbackMap['ALL'] = JSON.parse(rawAll);
+          } catch {}
+          if (Object.keys(fallbackMap).length > 0) {
+            set({ wallets: fallbackMap });
+          }
         }
-        set({ wallets: walletMap });
-        set({ lastFetched: Date.now() });
 
 // Read query completed: Zustand state updated reactively
       } catch (e) {

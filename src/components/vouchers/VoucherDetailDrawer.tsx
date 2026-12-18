@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { format } from 'date-fns';
 import { useUIStore } from '@/store/uiStore';
 import { useAuthStore, isPrivilegedAdminRole } from '@/store/authStore';
 import { erpService } from '@/lib/erpService';
@@ -223,7 +224,7 @@ export const VoucherDetailDrawer: React.FC = () => {
   const isStoreManager = user?.role_code === 'Store_Manager' || user?.role_code?.toLowerCase() === 'store_manager';
   const isCashier = user?.role_code === 'Cashier' || user?.role_code === 'Showroom_Cashier' || user?.role_code?.toLowerCase() === 'cashier';
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = format(new Date(), 'yyyy-MM-dd');
   const voucherDate = (v.payment_date || v.created_at || '').slice(0, 10);
   const isTodayVoucher = voucherDate === todayStr;
 
@@ -497,7 +498,7 @@ export const VoucherDetailDrawer: React.FC = () => {
       });
       setTimeout(() => {
         closeDrawer();
-      }, 800);
+      }, 1200);
     } catch (err: any) {
       console.error('Error voiding voucher:', err);
       setFeedback({ type: 'error', message: 'Failed to void voucher: ' + (err.message || 'Unknown error') });
@@ -524,16 +525,18 @@ export const VoucherDetailDrawer: React.FC = () => {
       );
       showToast({
         type: 'success',
-        title: 'Voucher Deleted',
-        message: `Voucher #${formatVoucherNumber(v.voucher_number)} permanently purged from system.`,
+        title: 'Voucher Deleted (Archived)',
+        message: isTodayVoucher || cashReturnedToDrawer
+          ? `Bill #${formatVoucherNumber(v.voucher_number)} deleted, ₹${v.total_amount} refunded, and saved in Admin Deleted Vault.`
+          : `Bill #${formatVoucherNumber(v.voucher_number)} archived in Admin Deleted Vault.`,
       });
       setFeedback({
         type: 'success',
-        message: `Voucher ${formatVoucherNumber(v.voucher_number)} permanently deleted by Super Admin.`,
+        message: `Voucher ${formatVoucherNumber(v.voucher_number)} moved to Admin Deleted/Voided Vault.`,
       });
       setTimeout(() => {
         closeDrawer();
-      }, 800);
+      }, 1200);
     } catch (err: any) {
       setFeedback({ type: 'error', message: 'Failed to delete voucher: ' + (err.message || 'Unknown error') });
     } finally {
@@ -696,7 +699,7 @@ export const VoucherDetailDrawer: React.FC = () => {
           </button>
         )}
 
-        {canDelete && (
+        {canDelete && v.status !== 'Voided' && (
           <button
             type="button"
             onClick={() => setActiveAction(activeAction === 'delete' ? 'none' : 'delete')}
@@ -1369,13 +1372,15 @@ export const VoucherDetailDrawer: React.FC = () => {
                 <p className="text-[11px] text-rose-700 dark:text-rose-300 font-medium leading-relaxed">
                   {activeAction === 'void'
                     ? (isTodayVoucher
-                        ? `This bill was recorded today. Cancelling it will immediately refund ₹${v.total_amount} back into today's ${v.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI'} drawer balance.`
-                        : `Past-day bill (${voucherDate}): Cancelling will mark this bill as cancelled in records. Today's drawer cash balance will NOT be altered (preventing cash count drift).`)
-                    : 'Permanent deletion is restricted to Super Admin and removes this voucher permanently.'}
+                        ? `This bill was recorded today. Cancelling it will immediately refund ₹${v.total_amount} back into today's ${v.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI'} drawer balance and move it to the Admin Deleted/Voided Vault.`
+                        : `Past-day bill (${voucherDate}): Cancelling will move this bill to the Admin Deleted/Voided Vault. Today's drawer cash balance will NOT be altered unless cash is checked below.`)
+                    : (isTodayVoucher
+                        ? `Deleting will refund ₹${v.total_amount} back to today's ${v.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI'} drawer and archive this entry in the Admin Deleted/Voided Vault for review or permanent purge.`
+                        : `Past-day bill (${voucherDate}): Deleting moves this entry to the Admin Deleted/Voided Vault. Check below if cash was returned to today's drawer.`)}
                 </p>
 
                 {/* Solution 1: Zero-Phantom-Cash Rule Toggle for Admin */}
-                {activeAction === 'void' && !isTodayVoucher && isPrivileged && (
+                {!isTodayVoucher && isPrivileged && (
                   <label className="flex items-center gap-2 pt-1 text-slate-800 dark:text-zinc-200 text-xs cursor-pointer select-none">
                     <input
                       type="checkbox"

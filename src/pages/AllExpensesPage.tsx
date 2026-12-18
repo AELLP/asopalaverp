@@ -3,7 +3,9 @@ import { format, startOfMonth } from 'date-fns';
 import { useUIStore } from '@/store/uiStore';
 import { useAuthStore } from '@/store/authStore';
 import { useBranchStore } from '@/store/branchStore';
+import { useVoucherStore } from '@/store/voucherStore';
 import { useVouchers } from '@/hooks/useVouchers';
+import { sumINR } from '@/lib/moneyMath';
 import { VoucherTable } from '@/components/vouchers/VoucherTable';
 import { DateRange } from '@/components/ui/DateRangePicker';
 import { formatINR, formatCompactINR, normalizeDateToYMD, cn, triggerHaptic } from '@/lib/utils';
@@ -51,20 +53,26 @@ export const AllExpensesPage: React.FC = () => {
     });
   }, [vouchers, dateRange]);
 
+  const isPartialData = useVoucherStore((s) => Boolean(s.isPartialVouchers[selectedBranchId || 'ALL']));
+
   const totalAmount = useMemo(() => {
-    return activeValidVouchers.reduce((acc, curr) => acc + (Number(curr.total_amount) || 0), 0);
+    return sumINR(activeValidVouchers.map((curr) => curr.total_amount));
   }, [activeValidVouchers]);
 
   const cashAmount = useMemo(() => {
-    return activeValidVouchers
-      .filter((v) => v.payment_method === 'Physical_Cash')
-      .reduce((acc, curr) => acc + (Number(curr.total_amount) || 0), 0);
+    return sumINR(
+      activeValidVouchers
+        .filter((v) => v.payment_method === 'Physical_Cash')
+        .map((curr) => curr.total_amount)
+    );
   }, [activeValidVouchers]);
 
   const upiAmount = useMemo(() => {
-    return activeValidVouchers
-      .filter((v) => v.payment_method === 'Online_UPI')
-      .reduce((acc, curr) => acc + (Number(curr.total_amount) || 0), 0);
+    return sumINR(
+      activeValidVouchers
+        .filter((v) => v.payment_method === 'Online_UPI')
+        .map((curr) => curr.total_amount)
+    );
   }, [activeValidVouchers]);
 
   const cashPercent = totalAmount > 0 ? Math.round((cashAmount / totalAmount) * 100) : 0;
@@ -150,12 +158,17 @@ export const AllExpensesPage: React.FC = () => {
       {/* 2. Main Content Area */}
       <div className="px-4 lg:px-6 py-4 space-y-4 flex-1 w-full">
         {/* Active Showroom Floor */}
-        <div className="flex items-center justify-between text-xs font-mono text-slate-500 dark:text-[#8E8E93]">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-500 dark:text-[#8E8E93]">
           <div className="flex items-center gap-2">
             <span>Showroom:</span>
             <span className="px-2 py-0.5 rounded-[4px] bg-white dark:bg-[#202024] text-slate-900 dark:text-white border border-slate-200 dark:border-[#2e2e32] font-semibold text-[11px]">
               {showroomTitle} ({showroomCode})
             </span>
+            {isPartialData && (
+              <span className="px-2 py-0.5 rounded-[4px] bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30 text-[10px]">
+                Partial cache active — click Refresh to sync all rows
+              </span>
+            )}
           </div>
         </div>
 
@@ -163,42 +176,30 @@ export const AllExpensesPage: React.FC = () => {
         {isCashier ? (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <MetricCard
-              label={dateRange.startDate === todayStr && dateRange.endDate === todayStr ? "Today's Shift Bills" : "Bills in Range"}
+              label={dateRange.startDate === todayStr && dateRange.endDate === todayStr ? "Today's Bills" : "Bills in Range"}
               value={String(activeValidVouchers.length)}
-              subValue={dateRange.startDate === todayStr && dateRange.endDate === todayStr ? "Vouchers recorded today" : "Vouchers in selected dates"}
-              badge="SHIFT"
-              badgeColor="emerald"
-              statusDotColor="#3ecf8e"
+              subValue={dateRange.startDate === todayStr && dateRange.endDate === todayStr ? "Recorded today" : "In selected range"}
               icon={Receipt}
             />
 
             <MetricCard
-              label="Cash Vouchers"
+              label="Cash Bills"
               value={String(cashBillsCount)}
-              subValue="Cash counter slips"
-              badge="CASH"
-              badgeColor="neutral"
-              statusDotColor="#f59e0b"
+              subValue="Cash counter"
               icon={Wallet}
             />
 
             <MetricCard
-              label="UPI Vouchers"
+              label="UPI Bills"
               value={String(upiBillsCount)}
-              subValue="Digital payments verified"
-              badge="UPI"
-              badgeColor="neutral"
-              statusDotColor="#3b82f6"
+              subValue="Digital payments"
               icon={Smartphone}
             />
 
             <MetricCard
               label="Shift Register"
-              value="Active Till"
-              subValue={`${showroomCode} Showroom Floor`}
-              badge="ONLINE"
-              badgeColor="emerald"
-              statusDotColor="#3ecf8e"
+              value="Active"
+              subValue={`${showroomCode} Showroom`}
               icon={Layers}
             />
           </div>
@@ -212,8 +213,7 @@ export const AllExpensesPage: React.FC = () => {
                   <span className="hidden sm:inline">{formatINR(totalAmount)}</span>
                 </>
               }
-              subValue={`${activeValidVouchers.length} bills recorded`}
-              statusDotColor="#3ecf8e"
+              subValue={`${activeValidVouchers.length} approved bills`}
               icon={Receipt}
             />
 
@@ -225,8 +225,7 @@ export const AllExpensesPage: React.FC = () => {
                   <span className="hidden sm:inline">{formatINR(cashAmount)}</span>
                 </>
               }
-              subValue={`${cashPercent}% of total`}
-              statusDotColor="#f59e0b"
+              subValue={`${cashPercent}% share`}
               icon={Wallet}
             />
 
@@ -238,18 +237,14 @@ export const AllExpensesPage: React.FC = () => {
                   <span className="hidden sm:inline">{formatINR(upiAmount)}</span>
                 </>
               }
-              subValue={`${upiPercent}% of total`}
-              statusDotColor="#3b82f6"
+              subValue={`${upiPercent}% share`}
               icon={Smartphone}
             />
 
             <MetricCard
               label="Total Bills"
               value={String(activeValidVouchers.length)}
-              subValue="All recorded bills"
-              badge="ALL OK"
-              badgeColor="emerald"
-              statusDotColor="#3ecf8e"
+              subValue="Verified register"
               icon={Layers}
             />
           </div>

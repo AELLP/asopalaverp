@@ -520,6 +520,9 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
     }
     if (selectedStatus !== 'ALL') {
       result = result.filter((v) => (v.status || 'Approved') === selectedStatus);
+    } else {
+      // Keep active Expenses table clean: voided/deleted entries live in the Admin Deleted & Voided Vault
+      result = result.filter((v) => v.status !== 'Voided');
     }
 
     // Date Range filter

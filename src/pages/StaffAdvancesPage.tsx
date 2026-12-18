@@ -5,10 +5,12 @@ import { useBranchStore } from '@/store/branchStore';
 import { erpService } from '@/lib/erpService';
 import { StaffAdvance } from '@/types/database';
 import { formatINR, formatDate, cn, triggerHaptic } from '@/lib/utils';
+import { sumINR, addINR } from '@/lib/moneyMath';
 import { matchesSmartSearch } from '@/lib/smartSearch';
 import { useScrollLock } from '@/hooks/useScrollLock';
 import { differenceInDays, format } from 'date-fns';
 import { SegmentedControl } from '@/components/ui';
+import { MetricCard } from '@/components/ui/MetricCard';
 import { DateRangePicker, DateRange } from '@/components/ui/DateRangePicker';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { showToast } from '@/components/ui/ToastContainer';
@@ -281,7 +283,7 @@ export const StaffAdvancesPage: React.FC = () => {
   const bridgedStats = useMemo(() => {
     const list = advances.filter((a) => a.is_direct_voucher_advance);
     const count = list.length;
-    const amount = list.reduce((s, a) => s + (Number(a.advance_amount) || 0), 0);
+    const amount = sumINR(list.map((a) => a.advance_amount));
     return { count, amount };
   }, [advances]);
 
@@ -293,19 +295,13 @@ export const StaffAdvancesPage: React.FC = () => {
     return Array.from(set);
   }, [advances]);
 
-  // Metrics
+  // Metrics (integer-paise exact)
   const metrics = useMemo(() => {
-    const totalDisbursed = advances.reduce((s, a) => s + (Number(a.advance_amount) || 0), 0);
-    const totalUnsettled = advances.reduce((s, a) => s + (Number(a.unsettled_balance) || 0), 0);
-    const totalSettledBills = advances.reduce(
-      (s, a) => s + (Number(a.bills_submitted_amount) || 0),
-      0
-    );
-    const totalCashReturned = advances.reduce(
-      (s, a) => s + (Number(a.cash_returned_amount) || 0),
-      0
-    );
-    const totalSettled = totalSettledBills + totalCashReturned;
+    const totalDisbursed = sumINR(advances.map((a) => a.advance_amount));
+    const totalUnsettled = sumINR(advances.map((a) => a.unsettled_balance));
+    const totalSettledBills = sumINR(advances.map((a) => a.bills_submitted_amount));
+    const totalCashReturned = sumINR(advances.map((a) => a.cash_returned_amount));
+    const totalSettled = addINR(totalSettledBills, totalCashReturned);
     const recoveryRate =
       totalDisbursed > 0 ? ((totalSettled / totalDisbursed) * 100).toFixed(1) : '0.0';
 
@@ -322,9 +318,11 @@ export const StaffAdvancesPage: React.FC = () => {
       (a) => differenceInDays(new Date(), new Date(a.advance_date)) >= 15
     ).length;
 
-    const overdueAmount = activeUnsettled
-      .filter((a) => differenceInDays(new Date(), new Date(a.advance_date)) >= 15)
-      .reduce((s, a) => s + (Number(a.unsettled_balance) || 0), 0);
+    const overdueAmount = sumINR(
+      activeUnsettled
+        .filter((a) => differenceInDays(new Date(), new Date(a.advance_date)) >= 15)
+        .map((a) => a.unsettled_balance)
+    );
 
     // Ageing percentages based on active unsettled count
     const totalActive = activeUnsettled.length;
@@ -869,37 +867,32 @@ export const StaffAdvancesPage: React.FC = () => {
 
         {/* 2. 4 Metric Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-[12px] border border-slate-200 dark:border-[#242424] bg-white dark:bg-[#171717] p-3.5 space-y-1 shadow-xs">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-[#707070]">Total Advances Given</div>
-            <div className="text-2xl font-mono tabular-nums font-medium text-slate-900 dark:text-white">{formatINR(metrics.totalDisbursed)}</div>
-            <div className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
-              {advances.length} advances recorded
-            </div>
-          </div>
-
-          <div className="rounded-[12px] border border-slate-200 dark:border-[#242424] bg-white dark:bg-[#171717] p-3.5 space-y-1 shadow-xs">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-[#707070]">Pending to Recover</div>
-            <div className="text-2xl font-mono tabular-nums font-medium text-slate-900 dark:text-white">{formatINR(metrics.totalUnsettled)}</div>
-            <div className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
-              {metrics.activeCount} staff balance due
-            </div>
-          </div>
-
-          <div className="rounded-[12px] border border-slate-200 dark:border-[#242424] bg-white dark:bg-[#171717] p-3.5 space-y-1 shadow-xs">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-[#707070]">Recovered (Bills & Cash)</div>
-            <div className="text-2xl font-mono tabular-nums font-medium text-slate-900 dark:text-white">{formatINR(metrics.totalSettled)}</div>
-            <div className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
-              {metrics.settlementRate}% recovery velocity
-            </div>
-          </div>
-
-          <div className="rounded-[12px] border border-slate-200 dark:border-[#242424] bg-white dark:bg-[#171717] p-3.5 space-y-1 shadow-xs">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-[#707070]">15+ Days Overdue</div>
-            <div className="text-2xl font-mono tabular-nums font-medium text-slate-900 dark:text-white">{formatINR(metrics.overdueAmount)}</div>
-            <div className="text-[11px] font-mono text-slate-500 dark:text-zinc-400">
-              {metrics.overdueCount} advances follow-up
-            </div>
-          </div>
+          <MetricCard
+            label="Total Advances"
+            value={formatINR(metrics.totalDisbursed)}
+            subValue={`${advances.length} advances recorded`}
+            icon={HandCoins}
+          />
+          <MetricCard
+            label="Pending Recovery"
+            value={formatINR(metrics.totalUnsettled)}
+            subValue={`${metrics.activeCount} staff due`}
+            icon={Receipt}
+          />
+          <MetricCard
+            label="Recovered"
+            value={formatINR(metrics.totalSettled)}
+            subValue={`${metrics.settlementRate}% recovery rate`}
+            icon={ShieldCheck}
+          />
+          <MetricCard
+            label="Overdue (15+ Days)"
+            value={formatINR(metrics.overdueAmount)}
+            subValue={`${metrics.overdueCount} follow-ups`}
+            badge={metrics.overdueCount > 0 ? 'OVERDUE' : undefined}
+            badgeColor={metrics.overdueCount > 0 ? 'rose' : 'neutral'}
+            icon={Flag}
+          />
         </div>
 
         {/* 3. Recovery Velocity Telemetry Strip */}

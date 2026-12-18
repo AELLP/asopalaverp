@@ -34,52 +34,52 @@ export const MetricCard: React.FC<MetricCardProps> = ({
     neutral: 'bg-slate-100 dark:bg-[#202024] text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-[#2e2e32]',
   };
 
+  const isExceptionBadge = Boolean(badge && (badgeColor === 'amber' || badgeColor === 'rose'));
+
   return (
     <div
       onClick={onClick}
       className={cn(
-        'p-3.5 sm:p-4 rounded-[12px] bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424]',
-        'space-y-1.5 font-sans transition-all duration-200 select-none min-w-0 overflow-hidden shadow-2xs',
-        'hover:border-slate-300 dark:hover:border-[#333333] hover:shadow-xs',
-        onClick && 'cursor-pointer active:scale-[0.98]',
+        'p-3.5 sm:p-4 rounded-[8px] bg-white dark:bg-[#141414] border border-slate-200/90 dark:border-[#242424]',
+        'space-y-1 font-sans transition-colors duration-150 select-none min-w-0 overflow-hidden',
+        'hover:border-slate-300 dark:hover:border-[#343434]',
+        onClick && 'cursor-pointer',
         className
       )}
     >
-      {/* Top Header: Label & Icon / Badge */}
-      <div className="flex items-center justify-between gap-1.5 min-w-0">
-        <span className="text-[10px] sm:text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-zinc-400 font-semibold truncate">
+      {/* Top Header: Clean SAP KPI Label & Quiet Icon / Exception Indicator */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <span className="text-[11.5px] font-medium text-slate-500 dark:text-[#8c8c8c] truncate tracking-tight">
           {label}
         </span>
-        {badge ? (
+        {isExceptionBadge ? (
           <span
             className={cn(
-              'px-1.5 sm:px-2 py-0.5 rounded-[4px] text-[9px] sm:text-[10px] font-mono border font-medium shrink-0 whitespace-nowrap',
+              'px-1.5 py-0.5 rounded-[4px] text-[9.5px] font-mono border font-medium shrink-0 whitespace-nowrap uppercase',
               badgeClasses[badgeColor]
             )}
           >
             {badge}
           </span>
         ) : Icon ? (
-          <div className="w-6 h-6 rounded-[6px] bg-slate-50 dark:bg-[#1c1c1f] border border-slate-100 dark:border-[#26262a] flex items-center justify-center shrink-0">
-            <Icon className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400" />
-          </div>
+          <Icon className="w-3.5 h-3.5 text-slate-400 dark:text-[#6b6b6b] shrink-0" />
         ) : null}
       </div>
 
       {/* Main Metric Value */}
       <div
         title={typeof value === 'string' || typeof value === 'number' ? String(value) : undefined}
-        className="text-lg sm:text-xl lg:text-[22px] font-medium font-mono text-slate-900 dark:text-white tabular-nums tracking-tight truncate"
+        className="text-[19px] sm:text-[21px] font-semibold font-mono text-slate-900 dark:text-[#EDEDED] tabular-nums tracking-tight truncate leading-snug"
       >
         {value}
       </div>
 
-      {/* Footer Meta / Status with live dot */}
+      {/* Concise Single-Line Footer Metadata */}
       {(subValue || statusText) && (
-        <div className="text-[10.5px] sm:text-[11px] text-slate-500 dark:text-[#8e8e93] font-sans pt-0.5 truncate flex items-center gap-1.5">
-          {statusDotColor && (
+        <div className="text-[11px] text-slate-500 dark:text-[#808080] font-sans truncate flex items-center gap-1.5">
+          {isExceptionBadge && statusDotColor && (
             <span
-              className="w-1.5 h-1.5 rounded-full shrink-0 shadow-xs"
+              className="w-1.5 h-1.5 rounded-full shrink-0"
               style={{ backgroundColor: statusDotColor }}
             />
           )}

@@ -71,6 +71,21 @@ export function formatINR(amount: number, compact: boolean = false): string {
 }
 
 /**
+ * Formats an exact INR figure for dense KPI sub-lines: keeps full precision
+ * (paise shown only when non-zero) while dropping repetitive ".00" clutter.
+ */
+export function formatCleanINR(amount: number): string {
+  if (isNaN(amount) || amount === null || amount === undefined) return '₹0';
+  const sign = amount < 0 ? '-' : '';
+  const abs = Math.abs(amount);
+  const hasPaise = Math.round((abs % 1) * 100) !== 0;
+  return `${sign}₹${abs.toLocaleString('en-IN', {
+    minimumFractionDigits: hasPaise ? 2 : 0,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+/**
  * Formats numbers in clean Instagram / modern dashboard compact K and M notation (e.g. ₹45.7K, ₹1.44M, ₹100K)
  */
 export function formatCompactINR(amount: number): string {
@@ -115,14 +130,35 @@ export function formatDate(dateString: string | Date, formatStr: string = 'dd-MM
 }
 
 /**
- * Normalizes any date string (ISO, YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY) into canonical YYYY-MM-DD for reliable filtering
+ * Normalizes any date string (ISO, YYYY-MM-DD, DD-MM-YYYY, DD/MM/YYYY) into canonical local YYYY-MM-DD.
+ * ISO timestamps containing a time/timezone component (e.g. '2026-12-18T19:00:00Z') are converted
+ * to local business date (IST) instead of slicing the UTC prefix, preventing midnight-to-5:30AM date drift.
  */
 export function normalizeDateToYMD(dateStr?: string | null): string {
   if (!dateStr) return '';
   const trimmed = dateStr.trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
-    return trimmed.slice(0, 10);
+
+  // Pure YYYY-MM-DD date string (no time/timezone)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
   }
+
+  // Timestamp with time or timezone -> convert to local business date
+  if (/^\d{4}-\d{2}-\d{2}[T\s]/.test(trimmed)) {
+    try {
+      const hasZone = trimmed.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(trimmed);
+      if (hasZone) {
+        const d = new Date(trimmed);
+        if (!isNaN(d.getTime())) {
+          return format(d, 'yyyy-MM-dd');
+        }
+      }
+      return trimmed.slice(0, 10);
+    } catch {
+      return trimmed.slice(0, 10);
+    }
+  }
+
   if (/^\d{2}-\d{2}-\d{4}$/.test(trimmed)) {
     const [d, m, y] = trimmed.split('-');
     return `${y}-${m}-${d}`;

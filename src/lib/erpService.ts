@@ -5,6 +5,18 @@ import { useOfflineQueue } from '@/lib/offlineQueue';
 import { useVoucherStore } from '@/store/voucherStore';
 import { useBranchStore } from '@/store/branchStore';
 import { useOverrideStore } from '@/store/overrideStore';
+import {
+  isNetworkError,
+  withNetworkTimeout,
+  getAdaptiveTimeoutMs,
+  isSchemaMissingRpcError,
+  isRpcMarkedUnavailable,
+  markRpcUnavailable,
+} from '@/lib/networkResilience';
+import { toPaise, fromPaise } from '@/lib/moneyMath';
+import { idbGet, idbSet } from '@/lib/indexedDbCache';
+import { normalizeDateToYMD } from '@/lib/utils';
+import { showToast } from '@/components/ui/ToastContainer';
 import { format } from 'date-fns';
 import bcrypt from 'bcryptjs';
 import { normalizeBranchCode, normalizeBranchId, formatVoucherNumber, generateVoucherCollisionToken } from '@/lib/utils';
@@ -114,8 +126,87 @@ export interface SaveCashClosingParams {
   verifiedByName: string;
 }
 
+export interface ExactFinancialSummary {
+  wallet: {
+    cash_balance: number;
+    upi_balance: number;
+    total_balance: number;
+    ledger_all_cash: number;
+    ledger_all_upi: number;
+    cash_discrepancy: number;
+    upi_discrepancy: number;
+  };
+  flow: {
+    opening_cash: number;
+    opening_upi: number;
+    opening_total: number;
+    cash_inflow: number;
+    cash_outflow: number;
+    upi_inflow: number;
+    upi_outflow: number;
+    total_inflow: number;
+    total_outflow: number;
+    closing_cash: number;
+    closing_upi: number;
+    closing_total: number;
+    ledger_tx_count: number;
+    sources: {
+      float_topup_cash: number;
+      float_topup_upi: number;
+      advance_return_cash: number;
+      void_refund_cash: number;
+      void_refund_upi: number;
+      other_credit_cash: number;
+      other_credit_upi: number;
+    };
+    destinations: {
+      expense_voucher_cash: number;
+      expense_voucher_upi: number;
+      advance_out_cash: number;
+      advance_out_upi: number;
+      safe_drop_cash: number;
+      other_debit_cash: number;
+      other_debit_upi: number;
+    };
+  };
+  vouchers: {
+    approved_count: number;
+    approved_total: number;
+    approved_cash: number;
+    approved_upi: number;
+    pending_count: number;
+    pending_total: number;
+    voided_count: number;
+    voided_total: number;
+    top_categories: Array<{ name: string; count: number; amount: number }>;
+    top_departments: Array<{ name: string; count: number; amount: number }>;
+  };
+  advances: {
+    count: number;
+    total_disbursed: number;
+    total_bills_submitted: number;
+    total_cash_returned: number;
+    total_unsettled: number;
+  };
+}
+
+export interface ExactDailyCashDay {
+  date: string;
+  opening: number;
+  inflow: number;
+  outflow: number;
+  net: number;
+  closing: number;
+  tx_count: number;
+}
+
+export interface ExactDailyCashSummary {
+  current_wallet_cash: number;
+  days: ExactDailyCashDay[];
+}
+
 // Memory cache and in-flight request deduplication to minimize Supabase Egress & Log Ingestion
-const ledgerMemoryCache: Record<string, { entries: WalletLedger[]; timestamp: number }> = {};
+const ledgerMemoryCache: Record<string, { entries: WalletLedger[]; timestamp: number; isPartial?: boolean }> = {};
 const ledgerInFlight: Record<string, Promise<WalletLedger[]> | null> = {};
 
 class ERPService {
@@ -334,17 +425,19 @@ class ERPService {
   // --------------------------------------------------------------------------
   // 2. WALLET BALANCES & DOUBLE-ENTRY LEDGER
   // --------------------------------------------------------------------------
-  async getBranchWallet(branchId: string = 'Aellp-ASI'): Promise<BranchWallet> {
+  async getBranchWallet(branchId: string = 'Aellp-ASI', forceFresh: boolean = false): Promise<BranchWallet> {
     const canonicalId = branchId === 'ALL' ? 'ALL' : normalizeBranchId(branchId);
     const code = normalizeBranchCode(branchId);
 
-    // Fast memory return from Zustand branch store if already loaded
-    try {
-      const storeWallets = useBranchStore.getState().wallets;
-      if (storeWallets && (storeWallets[canonicalId] || storeWallets[code])) {
-        return storeWallets[canonicalId] || storeWallets[code];
-      }
-    } catch {}
+    // Fast memory return from Zustand branch store unless caller explicitly needs fresh DB truth for a delta write
+    if (!forceFresh) {
+      try {
+        const storeWallets = useBranchStore.getState().wallets;
+        if (storeWallets && (storeWallets[canonicalId] || storeWallets[code])) {
+          return storeWallets[canonicalId] || storeWallets[code];
+        }
+      } catch {}
+    }
 
     try {
       if (canonicalId === 'ALL') {
@@ -387,16 +480,8 @@ class ERPService {
     if (canonicalId === 'ALL') {
       return {
         branch_id: 'ALL',
-        cash_balance: 100000,
-        upi_balance: 208569,
-      };
-    }
-
-    if (canonicalId === 'Aellp-ASI' || code === 'ASI') {
-      return {
-        branch_id: 'Aellp-ASI',
-        cash_balance: 100000,
-        upi_balance: 208569,
+        cash_balance: 0,
+        upi_balance: 0,
       };
     }
 
@@ -406,7 +491,6 @@ class ERPService {
       upi_balance: 0,
     };
 
-    localStorage.setItem(`asopalav_wallet_${canonicalId}`, JSON.stringify(defaultWallet));
     return defaultWallet;
   }
 
@@ -451,34 +535,37 @@ class ERPService {
     // Fetch all current ledger rows
     const ledger = await this.getWalletLedger(branchId, true);
 
-    let netCash = 0;
-    let netUpi = 0;
+    let netCashPaise = 0;
+    let netUpiPaise = 0;
 
     ledger.forEach((entry) => {
-      const credit = Number(entry.credit_amount) || 0;
-      const debit = Number(entry.debit_amount) || 0;
+      const creditPaise = toPaise(entry.credit_amount);
+      const debitPaise = toPaise(entry.debit_amount);
       const isUpi = entry.wallet_type === 'UPI';
 
       if (isUpi) {
-        netUpi += credit - debit;
+        netUpiPaise += creditPaise - debitPaise;
       } else {
-        netCash += credit - debit;
+        netCashPaise += creditPaise - debitPaise;
       }
     });
 
     const updatedWallet: BranchWallet = {
       branch_id: canonicalId,
-      cash_balance: Math.max(0, netCash),
-      upi_balance: Math.max(0, netUpi),
+      cash_balance: Math.max(0, fromPaise(netCashPaise)),
+      upi_balance: Math.max(0, fromPaise(netUpiPaise)),
     };
 
     await this.updateBranchWallet(updatedWallet);
 
-    // Synchronize local storage caches
+    // Synchronize caches (full list in IndexedDB + compact snapshot in localStorage)
+    void idbSet(`asopalav_ledger_${canonicalId}`, ledger);
     localStorage.setItem(`asopalav_wallet_${canonicalId}`, JSON.stringify(updatedWallet));
     localStorage.setItem(`asopalav_wallet_${code}`, JSON.stringify(updatedWallet));
-    localStorage.setItem(`asopalav_ledger_${canonicalId}`, JSON.stringify(ledger.slice(0, 200)));
-    localStorage.setItem(`asopalav_ledger_${code}`, JSON.stringify(ledger.slice(0, 200)));
+    try {
+      localStorage.setItem(`asopalav_ledger_${canonicalId}`, JSON.stringify(ledger.slice(0, 500)));
+      localStorage.setItem(`asopalav_ledger_${code}`, JSON.stringify(ledger.slice(0, 500)));
+    } catch {}
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('asopalav:wallet-updated', { detail: updatedWallet }));
@@ -496,7 +583,7 @@ class ERPService {
     // Memory cache and in-flight deduplication to save Supabase egress and query units
     const now = Date.now();
     const cached = ledgerMemoryCache[canonicalId];
-    if (!force && cached && now - cached.timestamp < 3 * 60 * 1000 && cached.entries.length > 0) {
+    if (!force && cached && !cached.isPartial && now - cached.timestamp < 3 * 60 * 1000 && cached.entries.length > 0) {
       return cached.entries;
     }
 
@@ -523,49 +610,94 @@ class ERPService {
 
     ledgerInFlight[canonicalId] = (async () => {
       try {
-        let allLedgerData: any[] = [];
+        const allLedgerData: any[] = [];
         let from = 0;
         const PAGE_SIZE = 1000;
         let hasMore = true;
+        let pageInterrupted = false;
 
-        // Paginate across PostgREST 1,000-row limit to retrieve 100% of historical ledger entries
+        // Paginate deterministically across PostgREST 1,000-row limit with per-page retry
         while (hasMore) {
-          let query = supabase
-            .from('wallet_ledger')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .range(from, from + PAGE_SIZE - 1);
+          let pageData: any[] | null = null;
+          let pageError: any = null;
 
-          if (!isAll) {
-            query = query.or(`branch_id.eq.${canonicalId},branch_id.eq.${code},branch_code.eq.${code}`);
+          for (let attempt = 0; attempt < 3; attempt++) {
+            let query = supabase
+              .from('wallet_ledger')
+              .select('*')
+              .order('created_at', { ascending: false })
+              .order('id', { ascending: false })
+              .range(from, from + PAGE_SIZE - 1);
+
+            if (!isAll) {
+              query = query.or(`branch_id.eq.${canonicalId},branch_id.eq.${code},branch_code.eq.${code}`);
+            }
+
+            const res = await query;
+            if (!res.error) {
+              pageData = res.data || [];
+              pageError = null;
+              break;
+            }
+            pageError = res.error;
+            if (attempt < 2) {
+              await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+            }
           }
 
-          const { data, error } = await query;
-          if (error || !data || data.length === 0) {
+          if (pageError) {
+            pageInterrupted = true;
+            console.warn(`Wallet ledger pagination interrupted at row ${from}:`, pageError);
+            break;
+          }
+
+          if (!pageData || pageData.length === 0) {
             hasMore = false;
             break;
           }
 
-          allLedgerData.push(...data);
-          if (data.length < PAGE_SIZE) {
+          allLedgerData.push(...pageData);
+          if (pageData.length < PAGE_SIZE) {
             hasMore = false;
           } else {
             from += PAGE_SIZE;
           }
         }
 
-        if (allLedgerData.length > 0) {
+        if (!pageInterrupted && allLedgerData.length > 0) {
           const clean = sanitizeAndDeduplicateLedger(allLedgerData);
+          void idbSet(`asopalav_ledger_${canonicalId}`, clean);
           try {
-            localStorage.setItem(`asopalav_ledger_${canonicalId}`, JSON.stringify(clean.slice(0, 2000)));
+            localStorage.setItem(`asopalav_ledger_${canonicalId}`, JSON.stringify(clean.slice(0, 1000)));
           } catch {}
-          ledgerMemoryCache[canonicalId] = { entries: clean, timestamp: Date.now() };
+          ledgerMemoryCache[canonicalId] = { entries: clean, timestamp: Date.now(), isPartial: false };
           return clean;
+        }
+
+        if (pageInterrupted) {
+          const idbCached = await idbGet<WalletLedger[]>(`asopalav_ledger_${canonicalId}`);
+          if (Array.isArray(idbCached) && idbCached.length > allLedgerData.length) {
+            const clean = sanitizeAndDeduplicateLedger(idbCached);
+            ledgerMemoryCache[canonicalId] = { entries: clean, timestamp: 0, isPartial: true };
+            return clean;
+          }
+          if (allLedgerData.length > 0) {
+            const clean = sanitizeAndDeduplicateLedger(allLedgerData);
+            ledgerMemoryCache[canonicalId] = { entries: clean, timestamp: 0, isPartial: true };
+            return clean;
+          }
         }
       } catch (e) {
         console.warn('Wallet ledger fallback to local cache:', e);
       } finally {
         ledgerInFlight[canonicalId] = null;
+      }
+
+      const idbCached = await idbGet<WalletLedger[]>(`asopalav_ledger_${canonicalId}`);
+      if (Array.isArray(idbCached) && idbCached.length > 0) {
+        const clean = sanitizeAndDeduplicateLedger(idbCached);
+        ledgerMemoryCache[canonicalId] = { entries: clean, timestamp: 0, isPartial: true };
+        return clean;
       }
 
       const keysToCheck = isAll
@@ -579,7 +711,7 @@ class ERPService {
             const parsed = JSON.parse(local);
             if (Array.isArray(parsed) && parsed.length > 0) {
               const clean = isAll ? sanitizeAndDeduplicateLedger(parsed) : sanitizeAndDeduplicateLedger(parsed.filter((l: any) => l.branch_id === canonicalId || normalizeBranchCode(l.branch_id) === code));
-              ledgerMemoryCache[canonicalId] = { entries: clean, timestamp: Date.now() };
+              ledgerMemoryCache[canonicalId] = { entries: clean, timestamp: 0, isPartial: true };
               return clean;
             }
           } catch {}
@@ -590,6 +722,98 @@ class ERPService {
     })();
 
     return ledgerInFlight[canonicalId]!;
+  }
+
+  /**
+   * 100M-Row Scale Exact Financial Summary RPC:
+   * Computes exact NUMERIC(18,2) Opening, Sources ("Where it came from"),
+   * Destinations ("Where it was spent"), Remaining Wallet, and Wallet-vs-Ledger
+   * reconciliation inside PostgreSQL without PostgREST 1,000-row limits.
+   */
+  private exactRpcInFlight = new Map<string, Promise<any>>();
+
+  async getExactFinancialSummary(
+    branchId: string = 'ALL',
+    startDate?: string | null,
+    endDate?: string | null
+  ): Promise<ExactFinancialSummary | null> {
+    if (isRpcMarkedUnavailable('get_exact_financial_summary')) return null;
+    const key = `fin:${branchId || 'ALL'}:${startDate || ''}:${endDate || ''}`;
+    const pending = this.exactRpcInFlight.get(key);
+    if (pending) return pending;
+
+    const req = (async () => {
+      try {
+        const { data, error } = await withNetworkTimeout(
+          Promise.resolve(
+            supabase.rpc('get_exact_financial_summary', {
+              p_branch_id: branchId || 'ALL',
+              p_start_date: startDate || null,
+              p_end_date: endDate || null,
+            })
+          ),
+          getAdaptiveTimeoutMs(15000),
+          'Exact Financial Summary RPC'
+        );
+        if (error) {
+          if (isSchemaMissingRpcError(error)) markRpcUnavailable('get_exact_financial_summary');
+          return null;
+        }
+        if (!data) return null;
+        return data as ExactFinancialSummary;
+      } catch {
+        return null;
+      } finally {
+        this.exactRpcInFlight.delete(key);
+      }
+    })();
+
+    this.exactRpcInFlight.set(key, req);
+    return req;
+  }
+
+  /**
+   * 100M-Row Scale Exact IST Day-by-Day Cash Summary RPC:
+   * Aggregates opening, inflow, outflow, net, and closing per calendar day inside PostgreSQL.
+   */
+  async getExactDailyCashSummary(
+    branchId: string = 'ALL',
+    startDate?: string | null,
+    endDate?: string | null
+  ): Promise<ExactDailyCashSummary | null> {
+    if (isRpcMarkedUnavailable('get_exact_daily_cash_summary')) return null;
+    const key = `daily:${branchId || 'ALL'}:${startDate || ''}:${endDate || ''}`;
+    const pending = this.exactRpcInFlight.get(key);
+    if (pending) return pending;
+
+    const req = (async () => {
+      try {
+        const { data, error } = await withNetworkTimeout(
+          Promise.resolve(
+            supabase.rpc('get_exact_daily_cash_summary', {
+              p_branch_id: branchId || 'ALL',
+              p_start_date: startDate || null,
+              p_end_date: endDate || null,
+            })
+          ),
+          getAdaptiveTimeoutMs(15000),
+          'Exact Daily Cash RPC'
+        );
+        if (error) {
+          if (isSchemaMissingRpcError(error)) markRpcUnavailable('get_exact_daily_cash_summary');
+          return null;
+        }
+        if (!data) return null;
+        return data as ExactDailyCashSummary;
+      } catch {
+        return null;
+      } finally {
+        this.exactRpcInFlight.delete(key);
+      }
+    })();
+
+    this.exactRpcInFlight.set(key, req);
+    return req;
   }
 
   async appendLedgerEntry(entry: Omit<WalletLedger, 'id' | 'ledger_sequence' | 'created_at'> & { created_at?: string }) {
@@ -647,6 +871,23 @@ class ERPService {
         if (error) throw error;
       } catch (e) {
         console.warn('Ledger update queued offline:', e);
+        if (isNetworkError(e)) {
+          useOfflineQueue.getState().enqueueMutation({
+            type: 'wallet_ledger',
+            table: 'wallet_ledger',
+            action: 'update',
+            payload: {
+              debit_amount: entry.debit_amount,
+              credit_amount: entry.credit_amount,
+              wallet_type: entry.wallet_type,
+              remarks: updatedEntry.remarks,
+              cashier_name: updatedEntry.cashier_name,
+            },
+            matchField: 'id',
+            matchValue: existingEntry.id,
+            description: `Update ledger entry ${entry.reference_number}`,
+          });
+        }
       }
       return updatedEntry;
     }
@@ -1553,8 +1794,10 @@ class ERPService {
     try {
       let query = supabase
         .from('expense_vouchers')
-        .select('*')
-        .neq('status', 'Voided');
+        .select('id, voucher_number, bill_number, recipient_name, payment_date, total_amount, status')
+        .neq('status', 'Voided')
+        .ilike('bill_number', cleanBill)
+        .limit(20);
 
       if (branchId && branchId !== 'ALL') {
         query = query.eq('branch_id', branchId);
@@ -1568,7 +1811,7 @@ class ERPService {
             v.bill_number?.trim().toLowerCase() === cleanBill &&
             v.recipient_name?.trim().toLowerCase() === cleanRecipient
         );
-        if (match) return match;
+        if (match) return match as ExpenseVoucher;
       }
     } catch (e) {
       console.warn('Duplicate check local fallback', e);
@@ -1596,11 +1839,13 @@ class ERPService {
     };
 
     try {
-      // 1. Query Supabase
+      // 1. Query recent vouchers from Supabase (bounded limit to avoid full-history scans on slow links)
       const { data } = await supabase
         .from('expense_vouchers')
         .select('voucher_number, branch_code, branch_id')
-        .or(`branch_code.eq.${code},branch_id.eq.Aellp-${code},branch_id.eq.${code}`);
+        .or(`branch_code.eq.${code},branch_id.eq.Aellp-${code},branch_id.eq.${code}`)
+        .order('created_at', { ascending: false })
+        .limit(250);
 
       if (data && data.length > 0) {
         data.forEach((v) => processVoucherNumber(v.voucher_number));
@@ -1679,7 +1924,9 @@ class ERPService {
       const { data } = await supabase
         .from('staff_advances')
         .select('receipt_number, branch_code, branch_id')
-        .or(`branch_code.eq.${code},branch_id.eq.Aellp-${code},branch_id.eq.${code}`);
+        .or(`branch_code.eq.${code},branch_id.eq.Aellp-${code},branch_id.eq.${code}`)
+        .order('created_at', { ascending: false })
+        .limit(250);
 
       if (data && data.length > 0) {
         data.forEach((a) => processReceiptNumber(a.receipt_number));
@@ -1805,15 +2052,21 @@ class ERPService {
       const parts = (voucher.voucher_number || '').split('-');
       const numPrefix = parts.length >= 2 ? `${parts[0]}-${parts[1]}` : voucher.voucher_number;
 
-      const { data: existingMonthDups } = await supabase
-        .from('expense_vouchers')
-        .select('id, voucher_number, total_amount')
-        .eq('branch_id', voucher.branch_id)
-        .neq('status', 'Voided')
-        .gte('payment_date', startOfMonthStr)
-        .lte('payment_date', endOfMonthStr)
-        .ilike('voucher_number', `${numPrefix}%`)
-        .limit(1);
+      const { data: existingMonthDups } = await withNetworkTimeout(
+        Promise.resolve(
+          supabase
+            .from('expense_vouchers')
+            .select('id, voucher_number, total_amount')
+            .eq('branch_id', voucher.branch_id)
+            .neq('status', 'Voided')
+            .gte('payment_date', startOfMonthStr)
+            .lte('payment_date', endOfMonthStr)
+            .ilike('voucher_number', `${numPrefix}%`)
+            .limit(1)
+        ),
+        5000,
+        'Duplicate voucher pre-check'
+      );
 
       if (existingMonthDups && existingMonthDups.length > 0) {
         throw new Error(`Bill #${numPrefix} already exists in this month. Same voucher number cannot be reused in the same month.`);
@@ -1822,14 +2075,20 @@ class ERPService {
       // 1C. Cross-Month Token Check:
       // If this number already exists in a PREVIOUS/DIFFERENT month, ensure a collision token is appended
       // to guarantee uniqueness across months in PostgreSQL while permitting monthly book rollover.
-      const { data: otherMonthDups } = await supabase
-        .from('expense_vouchers')
-        .select('id, voucher_number')
-        .eq('branch_id', voucher.branch_id)
-        .neq('status', 'Voided')
-        .or(`payment_date.lt.${startOfMonthStr},payment_date.gt.${endOfMonthStr}`)
-        .ilike('voucher_number', `${numPrefix}%`)
-        .limit(1);
+      const { data: otherMonthDups } = await withNetworkTimeout(
+        Promise.resolve(
+          supabase
+            .from('expense_vouchers')
+            .select('id, voucher_number')
+            .eq('branch_id', voucher.branch_id)
+            .neq('status', 'Voided')
+            .or(`payment_date.lt.${startOfMonthStr},payment_date.gt.${endOfMonthStr}`)
+            .ilike('voucher_number', `${numPrefix}%`)
+            .limit(1)
+        ),
+        5000,
+        'Cross-month token pre-check'
+      );
 
       if (otherMonthDups && otherMonthDups.length > 0) {
         if (finalVoucherNumber === numPrefix) {
@@ -1876,33 +2135,141 @@ class ERPService {
     };
 
     // 2A. Primary Database Atomic RPC (Zero Race Conditions, Single Round-Trip)
-    try {
-      const allowNegative = useOverrideStore.getState().isNegativeWalletAllowed();
-      const { data: atomicData, error: rpcError } = await supabase.rpc('create_expense_voucher_atomic', {
-        p_voucher: voucherDbRecord,
-        p_splits: splits && splits.length > 0 ? splits : [],
-        p_user_name: userName,
-        p_user_role: userRole,
-        p_allow_negative: allowNegative,
-      });
+    const allowNegative = useOverrideStore.getState().isNegativeWalletAllowed();
+    const rpcPayload = {
+      p_voucher: voucherDbRecord,
+      p_splits: splits && splits.length > 0 ? splits : [],
+      p_user_name: userName,
+      p_user_role: userRole,
+      p_allow_negative: allowNegative,
+    };
 
-      if (!rpcError && atomicData) {
-        const atomicVoucher: ExpenseVoucher = {
-          ...(atomicData as ExpenseVoucher),
-          is_high_value: isHighValue,
-        };
-
-        useVoucherStore.getState().addVoucherLocally(atomicVoucher);
-        useVoucherStore.getState().invalidateVouchers(voucher.branch_id);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'INSERT', voucher: atomicVoucher } }));
-          window.dispatchEvent(new Event('asopalav:wallet-updated'));
+    const queueVoucherOffline = async () => {
+      // Enforce local wallet balance check before optimistic offline save
+      if (!requiresSuperAdminApproval) {
+        const currentWallet = await this.getBranchWallet(voucher.branch_id);
+        let newBalance = 0;
+        if (voucher.payment_method === 'Physical_Cash') {
+          if (currentWallet.cash_balance < voucher.total_amount && !allowNegative) {
+            throw new Error(
+              `Insufficient Cash Drawer Balance: Available till balance is ₹${currentWallet.cash_balance.toLocaleString('en-IN')}, but voucher requires ₹${voucher.total_amount.toLocaleString('en-IN')}.`
+            );
+          }
+          currentWallet.cash_balance -= voucher.total_amount;
+          newBalance = currentWallet.cash_balance;
+        } else {
+          if (currentWallet.upi_balance < voucher.total_amount && !allowNegative) {
+            throw new Error(
+              `Insufficient Online/UPI Wallet Balance: Available UPI balance is ₹${currentWallet.upi_balance.toLocaleString('en-IN')}, but voucher requires ₹${voucher.total_amount.toLocaleString('en-IN')}.`
+            );
+          }
+          currentWallet.upi_balance -= voucher.total_amount;
+          newBalance = currentWallet.upi_balance;
         }
-        return atomicVoucher;
+
+        // Update local wallet store & cache optimistically (do NOT emit separate wallet_upsert queue item;
+        // create_expense_voucher_atomic will deduct atomically on the server when replayed)
+        const branchStore = useBranchStore.getState();
+        const updatedWallets = { ...branchStore.wallets, [currentWallet.branch_id]: currentWallet };
+        branchStore.setWallets(updatedWallets);
+        try {
+          localStorage.setItem(`asopalav_wallet_${currentWallet.branch_id}`, JSON.stringify(currentWallet));
+          localStorage.setItem(`asopalav_wallet_${normalizeBranchCode(currentWallet.branch_id)}`, JSON.stringify(currentWallet));
+        } catch {}
+
+        // Update local ledger cache optimistically
+        try {
+          const localLedger = await this.getWalletLedger(voucher.branch_id);
+          const optimisticEntry: WalletLedger = {
+            id: crypto.randomUUID(),
+            branch_id: voucher.branch_id,
+            branch_code: voucher.branch_code,
+            wallet_type: voucher.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI',
+            transaction_type: 'Expense_Voucher',
+            reference_number: finalVoucherNumber,
+            debit_amount: voucher.total_amount,
+            credit_amount: 0,
+            running_balance: newBalance,
+            remarks: voucher.remarks,
+            cashier_name: userName,
+            ledger_sequence: Date.now(),
+            created_at: voucherDbRecord.created_at,
+          };
+          localStorage.setItem(
+            `asopalav_ledger_${normalizeBranchId(voucher.branch_id)}`,
+            JSON.stringify([optimisticEntry, ...localLedger].slice(0, 200))
+          );
+          delete ledgerMemoryCache[voucher.branch_id];
+          delete ledgerMemoryCache[normalizeBranchCode(voucher.branch_id)];
+          delete ledgerMemoryCache['ALL'];
+        } catch {}
       }
 
-      if (rpcError) {
-        const msg = rpcError.message || '';
+      useOfflineQueue.getState().enqueueMutation({
+        type: 'rpc_voucher',
+        table: 'expense_vouchers',
+        action: 'rpc',
+        rpcName: 'create_expense_voucher_atomic',
+        payload: rpcPayload,
+        description: `Voucher ${finalVoucherNumber} (₹${voucher.total_amount})`,
+      });
+
+      useVoucherStore.getState().addVoucherLocally(fullVoucher);
+      showToast({
+        type: 'warning',
+        title: 'Saved Offline (Queued)',
+        message: `Bill #${finalVoucherNumber} saved locally due to slow/offline internet and will sync automatically.`,
+      });
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'INSERT', voucher: fullVoucher } }));
+        window.dispatchEvent(new Event('asopalav:wallet-updated'));
+      }
+      return fullVoucher;
+    };
+
+    if (!isRpcMarkedUnavailable('create_expense_voucher_atomic')) {
+      try {
+        const { data: atomicData, error: rpcError } = await withNetworkTimeout(
+          Promise.resolve(supabase.rpc('create_expense_voucher_atomic', rpcPayload)),
+          getAdaptiveTimeoutMs(22000),
+          'Create voucher RPC'
+        );
+
+        if (!rpcError && atomicData) {
+          const atomicVoucher: ExpenseVoucher = {
+            ...(atomicData as ExpenseVoucher),
+            is_high_value: isHighValue,
+          };
+
+          useVoucherStore.getState().addVoucherLocally(atomicVoucher);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'INSERT', voucher: atomicVoucher } }));
+            window.dispatchEvent(new Event('asopalav:wallet-updated'));
+          }
+          return atomicVoucher;
+        }
+
+        if (rpcError) {
+          const msg = rpcError.message || '';
+          if (
+            msg.includes('Insufficient') ||
+            msg.includes('duplicate key') ||
+            msg.includes('already exists') ||
+            msg.includes('LOCKED') ||
+            msg.includes('positive number')
+          ) {
+            throw new Error(msg);
+          }
+          if (isNetworkError(rpcError)) {
+            return await queueVoucherOffline();
+          }
+          if (isSchemaMissingRpcError(rpcError)) {
+            markRpcUnavailable('create_expense_voucher_atomic');
+          }
+        }
+      } catch (rpcEx: any) {
+        const msg = rpcEx?.message || '';
         if (
           msg.includes('Insufficient') ||
           msg.includes('duplicate key') ||
@@ -1910,22 +2277,15 @@ class ERPService {
           msg.includes('LOCKED') ||
           msg.includes('positive number')
         ) {
-          throw new Error(msg);
+          throw rpcEx;
         }
-        console.warn('[Supabase Atomic RPC Fallback] RPC failed with non-blocking schema error, proceeding with standard insertion:', msg);
+        if (isNetworkError(rpcEx)) {
+          return await queueVoucherOffline();
+        }
+        if (isSchemaMissingRpcError(rpcEx)) {
+          markRpcUnavailable('create_expense_voucher_atomic');
+        }
       }
-    } catch (rpcEx: any) {
-      const msg = rpcEx?.message || '';
-      if (
-        msg.includes('Insufficient') ||
-        msg.includes('duplicate key') ||
-        msg.includes('already exists') ||
-        msg.includes('LOCKED') ||
-        msg.includes('positive number')
-      ) {
-        throw rpcEx;
-      }
-      console.warn('[Supabase Atomic RPC Fallback] RPC exception, proceeding with standard insertion:', msg);
     }
 
     // 3. If Amount > 50,000: Mark Pending Approval (No immediate wallet deduction until approved)
@@ -1986,7 +2346,6 @@ class ERPService {
 
     // 4. Auto-Approved Case (₹0 - ₹50,000): Verify Liquidity First
     const currentWallet = await this.getBranchWallet(voucher.branch_id);
-    const allowNegative = useOverrideStore.getState().isNegativeWalletAllowed();
 
     if (voucher.payment_method === 'Physical_Cash') {
       if (currentWallet.cash_balance < voucher.total_amount && !allowNegative) {
@@ -2418,16 +2777,14 @@ class ERPService {
       throw new Error('Cashiers cannot void vouchers. Please contact your Store Manager or Administrator.');
     }
 
-    // 3. Store Managers can ONLY void TODAY'S vouchers (no past dates)
-    const todayStr = new Date().toISOString().slice(0, 10);
+    // 3. Store Managers can ONLY void TODAY'S vouchers (no past dates) — use local IST date
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
     const vDate = (voucher.payment_date || voucher.created_at || '').slice(0, 10);
     const isTodayVoucher = vDate === todayStr;
     if (!isPrivileged && !isTodayVoucher) {
       throw new Error('Past-day vouchers are locked. Store Managers can only void vouchers created during today\'s shift.');
     }
     // H-4 Security: Re-fetch the voucher's TRUE status from DB before refunding wallet.
-    // The client-passed voucher.status cannot be trusted — a buggy/malicious client could set it to 'Approved'
-    // for a Pending_Approval voucher to trigger an unearned wallet credit.
     let verifiedStatus: ExpenseVoucher['status'] = voucher.status;
     try {
       const { data: liveVoucher } = await supabase
@@ -2442,6 +2799,10 @@ class ERPService {
       console.warn('[voidVoucher] Could not re-fetch voucher status from DB, using client-provided status:', e);
     }
 
+    if (verifiedStatus === 'Voided') {
+      throw new Error(`Voucher #${voucher.voucher_number} is already voided/cancelled.`);
+    }
+
     // 1. Update status
     try {
       const { error } = await supabase
@@ -2453,7 +2814,10 @@ class ERPService {
         })
         .eq('voucher_number', voucher.voucher_number);
       if (error) throw error;
-    } catch (e) {
+    } catch (e: any) {
+      if (!isNetworkError(e)) {
+        throw new Error(e?.message || 'Failed to void voucher in database.');
+      }
       console.warn('Void status fallback to offline queue:', e);
       useOfflineQueue.getState().enqueueMutation({
         type: 'void_voucher',
@@ -2499,7 +2863,7 @@ class ERPService {
       });
     }
 
-    // 4. Audit Log
+    // 4. Audit Log & Notification Bell Alert
     await logSecurityEvent({
       userName,
       userRole,
@@ -2510,6 +2874,18 @@ class ERPService {
       justification: reason,
     });
 
+    useNotificationStore.getState().addNotification({
+      title: 'Voucher Cancelled / Voided',
+      message: shouldRefundWallet
+        ? `Bill #${voucher.voucher_number} (₹${Number(voucher.total_amount).toLocaleString('en-IN')}) voided by ${userName}. Balance refunded to ${voucher.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI'} wallet.`
+        : `Past-day bill #${voucher.voucher_number} (₹${Number(voucher.total_amount).toLocaleString('en-IN')}) voided by ${userName} and moved to Admin Deleted/Voided Vault.`,
+      type: 'system',
+      target_roles: ['Super_Admin', 'Store_Manager', 'Auditor'],
+      branch_id: voucher.branch_id,
+      reference_id: voucher.voucher_number,
+      amount: voucher.total_amount,
+    });
+
     const voidedVoucher: ExpenseVoucher = {
       ...voucher,
       status: 'Voided',
@@ -2517,10 +2893,10 @@ class ERPService {
       voided_by_name: userName,
     };
     useVoucherStore.getState().updateVoucherLocally(voidedVoucher);
-    useVoucherStore.getState().invalidateVouchers(voucher.branch_id);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'UPDATE', voucher: voidedVoucher } }));
       window.dispatchEvent(new Event('asopalav:wallet-updated'));
+      window.dispatchEvent(new Event('asopalav:ledger-updated'));
     }
   }
 
@@ -2734,7 +3110,7 @@ class ERPService {
       .update(sanitizedUpdates)
       .eq('voucher_number', voucherNumber);
     if (voucherUpdateErr) {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (isNetworkError(voucherUpdateErr)) {
         useOfflineQueue.getState().enqueueMutation({
           type: 'update_voucher',
           table: 'expense_vouchers',
@@ -2821,8 +3197,38 @@ class ERPService {
           }
         });
 
-        // C. Recalculate branch wallet balances with zero-rupee tolerance
-        await this.recalculateBranchWalletFromLedger(branchId);
+        // C. Apply exact paise delta directly to branch_wallets (avoid dragging historical ledger drift into live till)
+        if (isPaymentMethodChanged || isAmountChanged) {
+          const currentWallet = await this.getBranchWallet(canonicalId, true);
+          let cashPaise = toPaise(currentWallet.cash_balance);
+          let upiPaise = toPaise(currentWallet.upi_balance);
+          const oldPaise = toPaise(oldAmount);
+          const newPaise = toPaise(newAmount);
+
+          // Refund original voucher amount back to original wallet
+          if (oldWalletType === 'Cash') cashPaise += oldPaise;
+          else upiPaise += oldPaise;
+
+          // Deduct updated voucher amount from target wallet
+          if (newWalletType === 'Cash') cashPaise -= newPaise;
+          else upiPaise -= newPaise;
+
+          const updatedWallet: BranchWallet = {
+            ...currentWallet,
+            branch_id: canonicalId,
+            cash_balance: Math.max(0, fromPaise(cashPaise)),
+            upi_balance: Math.max(0, fromPaise(upiPaise)),
+          };
+          await this.updateBranchWallet(updatedWallet);
+
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('asopalav:wallet-updated', { detail: updatedWallet }));
+            window.dispatchEvent(new Event('asopalav:ledger-updated'));
+          }
+        }
+        delete ledgerMemoryCache[canonicalId];
+        delete ledgerMemoryCache[code];
+        delete ledgerMemoryCache['ALL'];
         useBranchStore.getState().fetchBranchesAndWallets(true);
       }
     }
@@ -2865,11 +3271,28 @@ class ERPService {
     reason: string,
     cashReturnedToDrawer: boolean = false
   ) {
+    if (!isPrivilegedAdminRole(userRole)) {
+      throw new Error('Only Super Admin or Admin can delete vouchers.');
+    }
     this.invalidateVoucherSplits(voucher.voucher_number);
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
     const vDate = (voucher.payment_date || voucher.created_at || '').slice(0, 10);
     const isTodayVoucher = vDate === todayStr;
-    const shouldRefundWallet = voucher.status === 'Approved' && (isTodayVoucher || cashReturnedToDrawer);
+
+    // Verify true DB status to prevent double wallet refund if already voided
+    let verifiedStatus: ExpenseVoucher['status'] = voucher.status;
+    try {
+      const { data: liveVoucher } = await supabase
+        .from('expense_vouchers')
+        .select('status')
+        .eq('voucher_number', voucher.voucher_number)
+        .maybeSingle();
+      if (liveVoucher?.status) {
+        verifiedStatus = liveVoucher.status as ExpenseVoucher['status'];
+      }
+    } catch {}
+
+    const shouldRefundWallet = verifiedStatus === 'Approved' && (isTodayVoucher || cashReturnedToDrawer);
     // 1. ZERO-PHANTOM-CASH RULE: Refund wallet only if today or cash was returned to drawer
     if (shouldRefundWallet) {
       const currentWallet = await this.getBranchWallet(voucher.branch_id);
@@ -2897,18 +3320,23 @@ class ERPService {
       });
     }
 
-    // 2. Audit Rule: Instead of hard-deleting, mark as Voided/Reversed to preserve permanent audit proof
+    const archivedReason = reason.startsWith('REVERSED:') ? reason : `REVERSED: ${reason}`;
+
+    // 2. Audit Rule: Archive in DB with status='Voided' so Admin can review, restore, or permanently purge
     try {
       const { error } = await supabase
         .from('expense_vouchers')
         .update({
           status: 'Voided',
-          void_reason: `REVERSED: ${reason}`,
+          void_reason: archivedReason,
           voided_by_name: userName,
         })
         .eq('voucher_number', voucher.voucher_number);
       if (error) throw error;
-    } catch (e) {
+    } catch (e: any) {
+      if (!isNetworkError(e)) {
+        throw new Error(e?.message || 'Failed to archive deleted voucher in database.');
+      }
       console.warn('Voucher void fallback to offline queue:', e);
       useOfflineQueue.getState().enqueueMutation({
         type: 'void_voucher',
@@ -2916,7 +3344,7 @@ class ERPService {
         action: 'update',
         payload: {
           status: 'Voided',
-          void_reason: `REVERSED: ${reason}`,
+          void_reason: archivedReason,
           voided_by_name: userName,
         },
         matchField: 'voucher_number',
@@ -2925,22 +3353,248 @@ class ERPService {
       });
     }
 
-    // 3. Security Audit Log
+    // 3. Security Audit Log & Notification
     await logSecurityEvent({
       userName,
       userRole,
       actionType: 'Delete_Voucher',
       targetEntity: 'expense_vouchers',
       targetIdentifier: voucher.voucher_number,
-      eventDescription: shouldRefundWallet ? `Permanently deleted voucher ${voucher.voucher_number} (₹${voucher.total_amount}). Funds refunded to ${voucher.payment_method} wallet.` : `Permanently deleted past-day voucher ${voucher.voucher_number} (₹${voucher.total_amount}). [ZERO-PHANTOM-CASH: Drawer float unchanged, accounting cancellation only].`,
-      justification: reason || 'Super Admin record purge',
+      eventDescription: shouldRefundWallet ? `Deleted & archived voucher ${voucher.voucher_number} (₹${voucher.total_amount}). Funds refunded to ${voucher.payment_method} wallet.` : `Deleted & archived voucher ${voucher.voucher_number} (₹${voucher.total_amount}). Moved to Admin Deleted Vault.`,
+      justification: reason || 'Super Admin record deletion',
     });
 
+    useNotificationStore.getState().addNotification({
+      title: 'Voucher Deleted (Moved to Admin Vault)',
+      message: shouldRefundWallet
+        ? `Bill #${voucher.voucher_number} (₹${Number(voucher.total_amount).toLocaleString('en-IN')}) deleted by ${userName}. Balance refunded to ${voucher.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI'} drawer.`
+        : `Bill #${voucher.voucher_number} (₹${Number(voucher.total_amount).toLocaleString('en-IN')}) deleted by ${userName} and archived in Admin Deleted Vault.`,
+      type: 'system',
+      target_roles: ['Super_Admin', 'Auditor'],
+      branch_id: voucher.branch_id,
+      reference_id: voucher.voucher_number,
+      amount: voucher.total_amount,
+    });
+
+    const archivedVoucher: ExpenseVoucher = {
+      ...voucher,
+      status: 'Voided',
+      void_reason: archivedReason,
+      voided_by_name: userName,
+    };
+    useVoucherStore.getState().updateVoucherLocally(archivedVoucher);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'UPDATE', voucher: archivedVoucher } }));
+      window.dispatchEvent(new Event('asopalav:wallet-updated'));
+      window.dispatchEvent(new Event('asopalav:ledger-updated'));
+    }
+  }
+
+  /**
+   * Admin-Only: Restore a voided/deleted voucher back to Approved active status.
+   * Re-applies the wallet deduction if the prior void/delete had refunded the wallet.
+   */
+  async restoreVoidedVoucher(
+    voucher: ExpenseVoucher,
+    userName: string,
+    userRole: string,
+    reason: string
+  ): Promise<ExpenseVoucher> {
+    if (!isPrivilegedAdminRole(userRole)) {
+      throw new Error('Only Super Admin or Admin can restore voided/deleted vouchers.');
+    }
+    if (!reason || reason.trim().length < 3) {
+      throw new Error('Restoration reason is mandatory (minimum 3 characters).');
+    }
+
+    const { data: liveVoucher, error: fetchErr } = await supabase
+      .from('expense_vouchers')
+      .select('*')
+      .eq('voucher_number', voucher.voucher_number)
+      .maybeSingle();
+
+    if (fetchErr) {
+      throw new Error(`Could not verify voucher in database: ${fetchErr.message}`);
+    }
+    if (!liveVoucher) {
+      throw new Error(`Voucher #${voucher.voucher_number} no longer exists in the database.`);
+    }
+    if (liveVoucher.status !== 'Voided') {
+      throw new Error(`Voucher #${voucher.voucher_number} is already active (${liveVoucher.status}).`);
+    }
+
+    // Check if the previous void/delete had refunded the wallet via VOID- or PURGE- ledger adjustment
+    let hadWalletRefund = false;
+    try {
+      const { data: refundLogs } = await supabase
+        .from('wallet_ledger')
+        .select('id, reference_number, credit_amount')
+        .in('reference_number', [`VOID-${voucher.voucher_number}`, `PURGE-${voucher.voucher_number}`])
+        .gt('credit_amount', 0)
+        .limit(1);
+      hadWalletRefund = Boolean(refundLogs && refundLogs.length > 0);
+    } catch {
+      const localLedger = await this.getWalletLedger(voucher.branch_id);
+      hadWalletRefund = localLedger.some(
+        (l) =>
+          (l.reference_number === `VOID-${voucher.voucher_number}` ||
+            l.reference_number === `PURGE-${voucher.voucher_number}`) &&
+          Number(l.credit_amount) > 0
+      );
+    }
+
+    if (hadWalletRefund) {
+      const currentWallet = await this.getBranchWallet(voucher.branch_id);
+      const allowNegative = useOverrideStore.getState().isNegativeWalletAllowed();
+      let newBalance = 0;
+
+      if (voucher.payment_method === 'Physical_Cash') {
+        if (currentWallet.cash_balance < voucher.total_amount && !allowNegative) {
+          throw new Error(
+            `Cannot restore: Cash drawer has ₹${currentWallet.cash_balance.toLocaleString('en-IN')}, but restoring this bill deducts ₹${voucher.total_amount.toLocaleString('en-IN')}.`
+          );
+        }
+        currentWallet.cash_balance -= voucher.total_amount;
+        newBalance = currentWallet.cash_balance;
+      } else {
+        if (currentWallet.upi_balance < voucher.total_amount && !allowNegative) {
+          throw new Error(
+            `Cannot restore: UPI wallet has ₹${currentWallet.upi_balance.toLocaleString('en-IN')}, but restoring this bill deducts ₹${voucher.total_amount.toLocaleString('en-IN')}.`
+          );
+        }
+        currentWallet.upi_balance -= voucher.total_amount;
+        newBalance = currentWallet.upi_balance;
+      }
+
+      await this.updateBranchWallet(currentWallet);
+      await this.appendLedgerEntry({
+        branch_id: voucher.branch_id,
+        branch_code: voucher.branch_code,
+        wallet_type: voucher.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI',
+        transaction_type: 'Adjustment',
+        reference_number: `RESTORE-${voucher.voucher_number}`,
+        debit_amount: voucher.total_amount,
+        credit_amount: 0,
+        running_balance: newBalance,
+        remarks: `ADMIN RESTORED VOUCHER: ${reason.trim()}`,
+        cashier_name: userName,
+      });
+    }
+
+    const restoredStatus: ExpenseVoucher['status'] =
+      Number(voucher.total_amount) > 50000 && !voucher.approved_by_name ? 'Pending_Approval' : 'Approved';
+
+    const { error: updateErr } = await supabase
+      .from('expense_vouchers')
+      .update({
+        status: restoredStatus,
+        void_reason: null,
+        voided_by_name: null,
+      })
+      .eq('voucher_number', voucher.voucher_number);
+
+    if (updateErr) {
+      throw new Error(`Failed to restore voucher: ${updateErr.message}`);
+    }
+
+    await logSecurityEvent({
+      userName,
+      userRole,
+      actionType: 'Update_Voucher',
+      targetEntity: 'expense_vouchers',
+      targetIdentifier: voucher.voucher_number,
+      eventDescription: `Admin restored voided/deleted voucher ${voucher.voucher_number} (₹${voucher.total_amount}) to ${restoredStatus}.${hadWalletRefund ? ' Wallet deduction re-applied.' : ''}`,
+      justification: reason.trim(),
+    });
+
+    useNotificationStore.getState().addNotification({
+      title: 'Voucher Restored',
+      message: `Bill #${voucher.voucher_number} (₹${Number(voucher.total_amount).toLocaleString('en-IN')}) was restored by ${userName}.`,
+      type: 'system',
+      target_roles: ['Super_Admin', 'Store_Manager', 'Auditor'],
+      branch_id: voucher.branch_id,
+      reference_id: voucher.voucher_number,
+      amount: voucher.total_amount,
+    });
+
+    const restoredVoucher: ExpenseVoucher = {
+      ...voucher,
+      status: restoredStatus,
+      void_reason: null,
+      voided_by_name: null,
+    };
+
+    useVoucherStore.getState().updateVoucherLocally(restoredVoucher);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'UPDATE', voucher: restoredVoucher } }));
+      window.dispatchEvent(new Event('asopalav:wallet-updated'));
+      window.dispatchEvent(new Event('asopalav:ledger-updated'));
+    }
+
+    return restoredVoucher;
+  }
+
+  /**
+   * Super Admin Permanent Database Purge:
+   * Actually deletes a previously voided/archived voucher row from PostgreSQL
+   * (after wallet balance was already handled at void/delete time) while keeping an immutable audit log.
+   */
+  async hardDeleteVoucherPermanently(
+    voucher: ExpenseVoucher,
+    userName: string,
+    userRole: string,
+    reason: string
+  ): Promise<void> {
+    if (!isPrivilegedAdminRole(userRole)) {
+      throw new Error('Only Super Admin or Admin can permanently purge records from the database.');
+    }
+    if (!reason || reason.trim().length < 3) {
+      throw new Error('Permanent purge reason is mandatory (minimum 3 characters).');
+    }
+
+    // Remove child splits first
+    await supabase.from('voucher_splits').delete().eq('voucher_number', voucher.voucher_number);
+
+    const { error } = await supabase
+      .from('expense_vouchers')
+      .delete()
+      .eq('voucher_number', voucher.voucher_number);
+
+    if (error) {
+      throw new Error(`Database purge failed: ${error.message}`);
+    }
+
+    this.invalidateVoucherSplits(voucher.voucher_number);
+
+    await logSecurityEvent({
+      userName,
+      userRole,
+      actionType: 'Delete_Voucher',
+      targetEntity: 'expense_vouchers',
+      targetIdentifier: voucher.voucher_number,
+      eventDescription: `PERMANENTLY PURGED voucher ${voucher.voucher_number} (₹${voucher.total_amount}, Payee: ${voucher.recipient_name}) from PostgreSQL database.`,
+      justification: reason.trim(),
+    });
+
+    useNotificationStore.getState().addNotification({
+      title: 'Record Permanently Purged',
+      message: `Archived bill #${voucher.voucher_number} (₹${Number(voucher.total_amount).toLocaleString('en-IN')}) permanently removed from database by ${userName}.`,
+      type: 'system',
+      target_roles: ['Super_Admin', 'Auditor'],
+      branch_id: voucher.branch_id,
+      reference_id: voucher.voucher_number,
+      amount: voucher.total_amount,
+    });
+
+    delete ledgerMemoryCache[voucher.branch_id];
+    delete ledgerMemoryCache[normalizeBranchCode(voucher.branch_id)];
+    delete ledgerMemoryCache['ALL'];
+
     useVoucherStore.getState().removeVoucherLocally(voucher.voucher_number, voucher.branch_id);
-    useVoucherStore.getState().invalidateVouchers(voucher.branch_id);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'DELETE', voucher } }));
       window.dispatchEvent(new Event('asopalav:wallet-updated'));
+      window.dispatchEvent(new Event('asopalav:ledger-updated'));
     }
   }
 
@@ -3134,28 +3788,35 @@ class ERPService {
     }
 
     // 1. Try atomic PostgreSQL RPC
-    try {
-      const { data: rpcData, error: rpcError } = await supabase.rpc('create_safe_drop_atomic', {
-        p_branch_id: params.branchId,
-        p_branch_code: params.branchCode,
-        p_amount: params.amount,
-        p_dropped_by: params.transferredByName,
-        p_witnessed_by: params.verifiedByName || null,
-        p_remarks: params.reason || null,
-      });
+    if (!isRpcMarkedUnavailable('create_safe_drop_atomic')) {
+      try {
+        const { data: rpcData, error: rpcError } = await supabase.rpc('create_safe_drop_atomic', {
+          p_branch_id: params.branchId,
+          p_branch_code: params.branchCode,
+          p_amount: params.amount,
+          p_dropped_by: params.transferredByName,
+          p_witnessed_by: params.verifiedByName || null,
+          p_remarks: params.reason || null,
+        });
 
-      if (!rpcError && rpcData) {
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('asopalav:ledger-updated'));
-          window.dispatchEvent(new Event('asopalav:wallet-updated'));
+        if (!rpcError && rpcData) {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('asopalav:ledger-updated'));
+            window.dispatchEvent(new Event('asopalav:wallet-updated'));
+          }
+          return {
+            dropNumber: rpcData.drop_number,
+            newCashBalance: Number(rpcData.new_cash_balance) || 0,
+          };
         }
-        return {
-          dropNumber: rpcData.drop_number,
-          newCashBalance: Number(rpcData.new_cash_balance) || 0,
-        };
+        if (rpcError && isSchemaMissingRpcError(rpcError)) {
+          markRpcUnavailable('create_safe_drop_atomic');
+        }
+      } catch (rpcEx) {
+        if (isSchemaMissingRpcError(rpcEx)) {
+          markRpcUnavailable('create_safe_drop_atomic');
+        }
       }
-    } catch (rpcEx) {
-      console.warn('Atomic safe drop RPC fallback to client workflow:', rpcEx);
     }
 
     // 2. Resilient Client Fallback
@@ -3211,80 +3872,116 @@ class ERPService {
     const isAll = !branchId || branchId === 'ALL' || code === 'ALL';
     const canonicalId = isAll ? 'ALL' : normalizeBranchId(branchId);
 
-    // 1. Fetch from direct staff_advances table
-    let directAdvances: StaffAdvance[] = [];
+    // 1. Fetch from direct staff_advances table (with full 1,000-row pagination)
+    const directAdvances: StaffAdvance[] = [];
     try {
-      let query = supabase
-        .from('staff_advances')
-        .select('*')
-        .order('created_at', { ascending: false });
+      let from = 0;
+      const PAGE_SIZE = 1000;
+      let hasMore = true;
+      while (hasMore) {
+        let query = supabase
+          .from('staff_advances')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, from + PAGE_SIZE - 1);
 
-      if (!isAll) {
-        query = query.or(`branch_id.eq.${canonicalId},branch_id.eq.${code},branch_code.eq.${code}`);
-      }
+        if (!isAll) {
+          query = query.or(`branch_id.eq.${canonicalId},branch_id.eq.${code},branch_code.eq.${code}`);
+        }
 
-      const { data, error } = await query;
-      if (!error && Array.isArray(data)) {
-        directAdvances = data;
+        const { data, error } = await query;
+        if (error || !Array.isArray(data) || data.length === 0) {
+          hasMore = false;
+          break;
+        }
+        directAdvances.push(...data);
+        if (data.length < PAGE_SIZE) {
+          hasMore = false;
+        } else {
+          from += PAGE_SIZE;
+        }
       }
     } catch (e) {
       console.warn('Direct advances fetch warning:', e);
     }
 
-    // 2. Fetch bridged salary advances from expense_vouchers (Cashier / Manager F2 Advance Salary workflow)
-    let bridgedAdvances: StaffAdvance[] = [];
+    // 2. Fetch bridged salary advances from expense_vouchers (with full 1,000-row pagination)
+    const bridgedAdvances: StaffAdvance[] = [];
     try {
-      let vQuery = supabase
-        .from('expense_vouchers')
-        .select('*')
-        .in('category_name', ['Advance Salary', 'Staff Adv for Exps'])
-        .neq('status', 'Voided')
-        .order('created_at', { ascending: false });
+      let from = 0;
+      const PAGE_SIZE = 1000;
+      let hasMore = true;
+      const rawBridged: any[] = [];
 
-      if (!isAll) {
-        vQuery = vQuery.or(`branch_id.eq.${canonicalId},branch_code.eq.${code}`);
+      while (hasMore) {
+        let vQuery = supabase
+          .from('expense_vouchers')
+          .select('*')
+          .in('category_name', ['Advance Salary', 'Staff Adv for Exps'])
+          .neq('status', 'Voided')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, from + PAGE_SIZE - 1);
+
+        if (!isAll) {
+          vQuery = vQuery.or(`branch_id.eq.${canonicalId},branch_code.eq.${code}`);
+        }
+
+        const { data: vData, error: vError } = await vQuery;
+        if (vError || !Array.isArray(vData) || vData.length === 0) {
+          hasMore = false;
+          break;
+        }
+        rawBridged.push(...vData);
+        if (vData.length < PAGE_SIZE) {
+          hasMore = false;
+        } else {
+          from += PAGE_SIZE;
+        }
       }
 
-      const { data: vData, error: vError } = await vQuery;
-      if (!vError && Array.isArray(vData)) {
-        bridgedAdvances = vData.map((v: any) => {
-          const staffName = v.paid_to || v.recipient_name || 'Staff Member';
-          const staffCode = `EMP-${staffName.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)}`;
-          const amt = Number(v.amount) || Number(v.total_amount) || 0;
-          const advanceDate = v.payment_date || (v.created_at ? v.created_at.slice(0, 10) : new Date().toISOString().slice(0, 10));
+      if (rawBridged.length > 0) {
+        bridgedAdvances.push(
+          ...rawBridged.map((v: any): StaffAdvance => {
+            const staffName = v.paid_to || v.recipient_name || 'Staff Member';
+            const staffCode = `EMP-${staffName.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)}`;
+            const amt = Number(v.amount) || Number(v.total_amount) || 0;
+            const advanceDate = normalizeDateToYMD(v.payment_date || v.created_at) || format(new Date(), 'yyyy-MM-dd');
 
-          let monthStr = 'Current Month';
-          try {
-            monthStr = format(new Date(advanceDate), 'MMMM yyyy');
-          } catch {}
+            let monthStr = 'Current Month';
+            try {
+              monthStr = format(new Date(`${advanceDate}T12:00:00`), 'MMMM yyyy');
+            } catch {}
 
-          return {
-            id: `v-adv-${v.id || v.voucher_number}`,
-            receipt_number: v.voucher_number,
-            advance_date: advanceDate,
-            branch_id: v.branch_id || normalizeBranchId(v.branch_code) || 'Aellp-ASI',
-            branch_code: normalizeBranchCode(v.branch_code) || 'ASI',
-            staff_code: staffCode,
-            staff_name: staffName,
-            department_name: v.department_name || 'General Operations',
-            designation: 'Staff',
-            payment_method: (v.payment_mode === 'UPI' || v.payment_method === 'Online_UPI') ? 'Online_UPI' : 'Physical_Cash',
-            bank_utr_number: v.bank_ref_number || null,
-            advance_amount: amt,
-            purpose: v.description || v.remarks || `Advance Salary (Recorded via F2 Add Expense)`,
-            signature_image_url: '',
-            bills_submitted_amount: 0,
-            cash_returned_amount: 0,
-            unsettled_balance: amt,
-            settlement_proofs: [],
-            disbursed_by_name: v.created_by_name || 'Store Cashier',
-            status: 'Active_Unsettled' as const,
-            salary_deduction_month: monthStr,
-            created_at: v.created_at || `${advanceDate}T12:00:00Z`,
-            is_direct_voucher_advance: true,
-            source_category: v.category_name,
-          };
-        });
+            return {
+              id: `v-adv-${v.id || v.voucher_number}`,
+              receipt_number: v.voucher_number,
+              advance_date: advanceDate,
+              branch_id: v.branch_id || normalizeBranchId(v.branch_code) || 'Aellp-ASI',
+              branch_code: normalizeBranchCode(v.branch_code) || 'ASI',
+              staff_code: staffCode,
+              staff_name: staffName,
+              department_name: v.department_name || 'General Operations',
+              designation: 'Staff',
+              payment_method: ((v.payment_mode === 'UPI' || v.payment_method === 'Online_UPI') ? 'Online_UPI' : 'Physical_Cash') as 'Online_UPI' | 'Physical_Cash',
+              bank_utr_number: v.bank_ref_number || null,
+              advance_amount: amt,
+              purpose: v.description || v.remarks || `Advance Salary (Recorded via F2 Add Expense)`,
+              signature_image_url: '',
+              bills_submitted_amount: 0,
+              cash_returned_amount: 0,
+              unsettled_balance: amt,
+              settlement_proofs: [],
+              disbursed_by_name: v.created_by_name || 'Store Cashier',
+              status: 'Active_Unsettled' as const,
+              salary_deduction_month: monthStr,
+              created_at: v.created_at || `${advanceDate}T12:00:00Z`,
+              is_direct_voucher_advance: true,
+              source_category: v.category_name,
+            };
+          })
+        );
       }
     } catch (err) {
       console.warn('Bridged salary advances fetch warning:', err);
@@ -3314,13 +4011,18 @@ class ERPService {
 
     if (mergedList.length > 0) {
       mergedList.sort((a, b) => b.advance_date.localeCompare(a.advance_date));
+      void idbSet(`asopalav_advances_${canonicalId}`, mergedList);
       try {
-        localStorage.setItem(`asopalav_advances_${canonicalId}`, JSON.stringify(mergedList.slice(0, 200)));
+        localStorage.setItem(`asopalav_advances_${canonicalId}`, JSON.stringify(mergedList.slice(0, 500)));
       } catch {}
       return mergedList;
     }
 
-    // 4. Local storage fallback if offline
+    // 4. IndexedDB + Local storage fallback if offline
+    const idbAdv = await idbGet<StaffAdvance[]>(`asopalav_advances_${canonicalId}`);
+    if (Array.isArray(idbAdv) && idbAdv.length > 0) {
+      return idbAdv;
+    }
     const keysToCheck = isAll
       ? ['asopalav_advances_ALL', 'asopalav_advances_Aellp-ASI', 'asopalav_advances_ASI', 'asopalav_advances_CG', 'asopalav_advances_NAV', 'asopalav_advances_SUR']
       : [`asopalav_advances_${canonicalId}`, `asopalav_advances_${code}`, `asopalav_advances_${branchId}`, 'asopalav_advances_ALL', 'asopalav_advances_Aellp-ASI'];
@@ -3368,44 +4070,112 @@ class ERPService {
     };
 
     // 0. Primary Database Atomic RPC (Zero Race Conditions, Single Round-Trip)
-    try {
-      const allowNegative = useOverrideStore.getState().isNegativeWalletAllowed();
-      const { data: atomicData, error: rpcError } = await supabase.rpc('disburse_staff_advance_atomic', {
-        p_advance: fullAdvance,
-        p_user_name: userName,
-        p_user_role: userRole,
-        p_allow_negative: allowNegative,
-      });
+    const allowNegative = useOverrideStore.getState().isNegativeWalletAllowed();
+    const advanceRpcPayload = {
+      p_advance: fullAdvance,
+      p_user_name: userName,
+      p_user_role: userRole,
+      p_allow_negative: allowNegative,
+    };
 
-      if (!rpcError && atomicData) {
-        const atomicAdvance = atomicData as StaffAdvance;
+    const queueAdvanceOffline = async () => {
+      const currentWallet = await this.getBranchWallet(params.advance.branch_id);
+      if (params.advance.payment_method === 'Physical_Cash') {
+        if (currentWallet.cash_balance < params.advance.advance_amount && !allowNegative) {
+          throw new Error(
+            `Insufficient Cash Drawer Balance: Available till balance is ₹${currentWallet.cash_balance.toLocaleString('en-IN')}, but advance requires ₹${params.advance.advance_amount.toLocaleString('en-IN')}.`
+          );
+        }
+        currentWallet.cash_balance -= params.advance.advance_amount;
+      } else {
+        if (currentWallet.upi_balance < params.advance.advance_amount && !allowNegative) {
+          throw new Error(
+            `Insufficient Online/UPI Wallet Balance: Available UPI balance is ₹${currentWallet.upi_balance.toLocaleString('en-IN')}, but advance requires ₹${params.advance.advance_amount.toLocaleString('en-IN')}.`
+          );
+        }
+        currentWallet.upi_balance -= params.advance.advance_amount;
+      }
+
+      const branchStore = useBranchStore.getState();
+      branchStore.setWallets({ ...branchStore.wallets, [currentWallet.branch_id]: currentWallet });
+      try {
+        localStorage.setItem(`asopalav_wallet_${currentWallet.branch_id}`, JSON.stringify(currentWallet));
         const existing = await this.getStaffAdvances(params.advance.branch_id);
         localStorage.setItem(
           `asopalav_advances_${params.advance.branch_id}`,
-          JSON.stringify([atomicAdvance, ...existing])
+          JSON.stringify([fullAdvance, ...existing])
+        );
+      } catch {}
+
+      useOfflineQueue.getState().enqueueMutation({
+        type: 'rpc_advance',
+        table: 'staff_advances',
+        action: 'rpc',
+        rpcName: 'disburse_staff_advance_atomic',
+        payload: advanceRpcPayload,
+        description: `Advance ${params.advance.receipt_number} (₹${params.advance.advance_amount})`,
+      });
+
+      showToast({
+        type: 'warning',
+        title: 'Advance Saved Offline',
+        message: `Receipt #${params.advance.receipt_number} saved locally and queued for sync.`,
+      });
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('asopalav:advances-updated'));
+        window.dispatchEvent(new Event('asopalav:wallet-updated'));
+      }
+      return fullAdvance;
+    };
+
+    if (!isRpcMarkedUnavailable('disburse_staff_advance_atomic')) {
+      try {
+        const { data: atomicData, error: rpcError } = await withNetworkTimeout(
+          Promise.resolve(supabase.rpc('disburse_staff_advance_atomic', advanceRpcPayload)),
+          getAdaptiveTimeoutMs(20000),
+          'Disburse advance RPC'
         );
 
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('asopalav:advances-updated'));
-          window.dispatchEvent(new Event('asopalav:wallet-updated'));
-        }
-        return atomicAdvance;
-      }
+        if (!rpcError && atomicData) {
+          const atomicAdvance = atomicData as StaffAdvance;
+          const existing = await this.getStaffAdvances(params.advance.branch_id);
+          localStorage.setItem(
+            `asopalav_advances_${params.advance.branch_id}`,
+            JSON.stringify([atomicAdvance, ...existing])
+          );
 
-      if (rpcError) {
-        if (rpcError.message && !rpcError.message.includes('function') && !rpcError.message.includes('not exist') && !rpcError.message.includes('PGRST202')) {
-          throw new Error(rpcError.message);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('asopalav:advances-updated'));
+            window.dispatchEvent(new Event('asopalav:wallet-updated'));
+          }
+          return atomicAdvance;
         }
-      }
-    } catch (rpcEx: any) {
-      if (rpcEx?.message && !rpcEx.message.includes('function') && !rpcEx.message.includes('not exist') && !rpcEx.message.includes('PGRST202')) {
-        throw rpcEx;
+
+        if (rpcError) {
+          if (isNetworkError(rpcError)) {
+            return await queueAdvanceOffline();
+          }
+          if (isSchemaMissingRpcError(rpcError)) {
+            markRpcUnavailable('disburse_staff_advance_atomic');
+          } else if (rpcError.message && !rpcError.message.includes('function') && !rpcError.message.includes('not exist') && !rpcError.message.includes('PGRST202')) {
+            throw new Error(rpcError.message);
+          }
+        }
+      } catch (rpcEx: any) {
+        if (isNetworkError(rpcEx)) {
+          return await queueAdvanceOffline();
+        }
+        if (isSchemaMissingRpcError(rpcEx)) {
+          markRpcUnavailable('disburse_staff_advance_atomic');
+        } else if (rpcEx?.message && !rpcEx.message.includes('function') && !rpcEx.message.includes('not exist') && !rpcEx.message.includes('PGRST202')) {
+          throw rpcEx;
+        }
       }
     }
 
     // 1. Deduct from Branch Wallet with Liquidity Guard (or SuperAdmin Overdraft Override)
     const currentWallet = await this.getBranchWallet(params.advance.branch_id);
-    const allowNegative = useOverrideStore.getState().isNegativeWalletAllowed();
     let newBalance = 0;
     if (params.advance.payment_method === 'Physical_Cash') {
       if (currentWallet.cash_balance < params.advance.advance_amount && !allowNegative) {
@@ -3603,8 +4373,26 @@ class ERPService {
       .eq('receipt_number', params.receiptNumber);
 
     if (advUpErr) {
-      console.error('Advance settlement update error:', advUpErr);
-      throw new Error(advUpErr.message);
+      if (isNetworkError(advUpErr)) {
+        useOfflineQueue.getState().enqueueMutation({
+          type: 'settle_advance',
+          table: 'staff_advances',
+          action: 'update',
+          payload: {
+            bills_submitted_amount: newBillsAmount,
+            cash_returned_amount: newCashReturnAmount,
+            unsettled_balance: newUnsettled,
+            settlement_proofs: updatedProofs,
+            status: newStatus,
+          },
+          matchField: 'receipt_number',
+          matchValue: params.receiptNumber,
+          description: `Settle advance ${params.receiptNumber}`,
+        });
+      } else {
+        console.error('Advance settlement update error:', advUpErr);
+        throw new Error(advUpErr.message);
+      }
     }
 
     if (typeof window !== 'undefined') {
@@ -3658,7 +4446,7 @@ class ERPService {
       })
       .eq('receipt_number', receiptNumber);
     if (error) {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (isNetworkError(error)) {
         useOfflineQueue.getState().enqueueMutation({
           type: 'flag_salary_deduction',
           table: 'staff_advances',
@@ -3726,7 +4514,7 @@ class ERPService {
       })
       .eq('receipt_number', receiptNumber);
     if (error) {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (isNetworkError(error)) {
         useOfflineQueue.getState().enqueueMutation({
           type: 'waive_advance',
           table: 'staff_advances',
@@ -3796,7 +4584,7 @@ class ERPService {
 
     const { error } = await supabase.from('staff_advances').delete().eq('receipt_number', receiptNumber);
     if (error) {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (isNetworkError(error)) {
         useOfflineQueue.getState().enqueueMutation({
           type: 'delete_advance',
           table: 'staff_advances',

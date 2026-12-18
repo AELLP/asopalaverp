@@ -30,12 +30,14 @@ import {
 import { useVouchers } from '@/hooks/useVouchers';
 import { useBranchStore } from '@/store/branchStore';
 import { useUIStore } from '@/store/uiStore';
-import { erpService } from '@/lib/erpService';
+import { erpService, ExactFinancialSummary } from '@/lib/erpService';
 import { WalletLedger, StaffAdvance, ExpenseVoucher } from '@/types/database';
 import { calculateDailyCashBalances } from '@/lib/dailyCashBalance';
+import { toPaise, fromPaise, roundINR, isOpeningBalanceEntry } from '@/lib/moneyMath';
 import { getParentCategory, getParentDepartment, normalizeCostCenterName } from '@/lib/hierarchyConfig';
-import { formatINR, formatCompactINR, normalizeDateToYMD, triggerHaptic, cn } from '@/lib/utils';
+import { formatINR, formatCompactINR, formatCleanINR, normalizeDateToYMD, triggerHaptic, cn } from '@/lib/utils';
 import { matchesSmartSearch } from '@/lib/smartSearch';
+import { MetricCard } from '@/components/ui/MetricCard';
 import { showToast } from '@/components/ui/ToastContainer';
 import { SmartTable } from '@/components/ui/SmartTable';
 import {
@@ -90,6 +92,7 @@ export const MoneyTrail: React.FC = () => {
   const [ledgerEntries, setLedgerEntries] = useState<WalletLedger[]>([]);
   const [advances, setAdvances] = useState<StaffAdvance[]>([]);
   const [loadingExtras, setLoadingExtras] = useState(false);
+  const [exactSummary, setExactSummary] = useState<ExactFinancialSummary | null>(null);
   const [copiedState, setCopiedState] = useState(false);
   const [ledgerPage, setLedgerPage] = useState<number>(1);
   const [ledgerPageSize, setLedgerPageSize] = useState<number>(25);
@@ -253,7 +256,22 @@ export const MoneyTrail: React.FC = () => {
     );
   }, [ledgerEntries, currentBranchCash, dateBounds, filteredApprovedVouchers]);
 
-  // Compute exact Cash + UPI Period Opening, Inflows, Outflows, and Closing directly from wallet_ledger
+  useEffect(() => {
+    let active = true;
+    const s = dateBounds.start !== '1970-01-01' ? dateBounds.start : null;
+    const e = dateBounds.end !== '2099-12-31' ? dateBounds.end : null;
+    erpService
+      .getExactFinancialSummary(selectedBranchFilter, s, e)
+      .then((res) => {
+        if (active) setExactSummary(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [selectedBranchFilter, dateBounds.start, dateBounds.end, ledgerEntries.length]);
+
+  // Compute exact Cash + UPI Period Opening, Inflows, Outflows, and Closing directly from wallet_ledger (integer-paise exact + server 100M RPC)
   const moneyFlowData = useMemo(() => {
     const startStr = dateBounds.start !== '1970-01-01' ? dateBounds.start : undefined;
     const endStr = dateBounds.end !== '2099-12-31' ? dateBounds.end : undefined;
@@ -266,53 +284,55 @@ export const MoneyTrail: React.FC = () => {
       return l.branch_id === selectedBranchFilter || bCode === filterCode;
     });
 
-    // Sort chronologically
-    const chrono = [...branchLedger].sort(
-      (a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
-    );
+    // Sort chronologically with deterministic id tiebreaker
+    const chrono = [...branchLedger].sort((a, b) => {
+      const diff = new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
+      if (diff !== 0) return diff;
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    });
 
-    // Calculate starting Cash & UPI before ALL recorded ledger entries
-    let totalCashNet = 0;
-    let totalUpiNet = 0;
+    // Calculate starting Cash & UPI before ALL recorded ledger entries in integer paise
+    let totalCashNetPaise = 0;
+    let totalUpiNetPaise = 0;
     chrono.forEach((l) => {
-      const cr = Number(l.credit_amount) || 0;
-      const dr = Number(l.debit_amount) || 0;
+      const crP = toPaise(l.credit_amount);
+      const drP = toPaise(l.debit_amount);
       if (l.wallet_type === 'UPI') {
-        totalUpiNet += cr - dr;
+        totalUpiNetPaise += crP - drP;
       } else {
-        totalCashNet += cr - dr;
+        totalCashNetPaise += crP - drP;
       }
     });
 
-    let runningCash = currentBranchCash - totalCashNet;
-    let runningUpi = currentBranchUpi - totalUpiNet;
+    let runningCashPaise = toPaise(currentBranchCash) - totalCashNetPaise;
+    let runningUpiPaise = toPaise(currentBranchUpi) - totalUpiNetPaise;
 
-    let cashOpen = runningCash;
-    let upiOpen = runningUpi;
-    let cashIn = 0;
-    let cashOut = 0;
-    let upiIn = 0;
-    let upiOut = 0;
+    let cashOpenPaise = runningCashPaise;
+    let upiOpenPaise = runningUpiPaise;
+    let cashInPaise = 0;
+    let cashOutPaise = 0;
+    let upiInPaise = 0;
+    let upiOutPaise = 0;
     let setOpeningDone = false;
 
     const periodTopupsList: WalletLedger[] = [];
 
     chrono.forEach((l) => {
       const lDate = normalizeDateToYMD(l.created_at || '') || '';
-      const cr = Number(l.credit_amount) || 0;
-      const dr = Number(l.debit_amount) || 0;
+      const isOpeningEntry = isOpeningBalanceEntry(l);
+      const crP = toPaise(l.credit_amount);
+      const drP = toPaise(l.debit_amount);
       const isUpi = l.wallet_type === 'UPI';
 
       if (startStr && lDate < startStr) {
-        // Before period start -> update opening balance
-        if (isUpi) runningUpi += cr - dr;
-        else runningCash += cr - dr;
+        if (isUpi) runningUpiPaise += crP - drP;
+        else runningCashPaise += crP - drP;
         return;
       }
 
       if (!setOpeningDone) {
-        cashOpen = runningCash;
-        upiOpen = runningUpi;
+        cashOpenPaise = runningCashPaise;
+        upiOpenPaise = runningUpiPaise;
         setOpeningDone = true;
       }
 
@@ -320,74 +340,88 @@ export const MoneyTrail: React.FC = () => {
         return;
       }
 
-      // Within period
+      const effectiveCrP = isOpeningEntry ? 0 : crP;
+      if (isOpeningEntry) {
+        // Seed opening entries adjust the opening balance rather than appearing as period inflow
+        if (isUpi) upiOpenPaise += crP;
+        else cashOpenPaise += crP;
+      }
+
       if (channelFilter === 'ALL' || (channelFilter === 'Online_UPI' && isUpi) || (channelFilter === 'Physical_Cash' && !isUpi)) {
         if (isUpi) {
-          upiIn += cr;
-          upiOut += dr;
-          runningUpi += cr - dr;
+          upiInPaise += effectiveCrP;
+          upiOutPaise += drP;
+          runningUpiPaise += crP - drP;
         } else {
-          cashIn += cr;
-          cashOut += dr;
-          runningCash += cr - dr;
+          cashInPaise += effectiveCrP;
+          cashOutPaise += drP;
+          runningCashPaise += crP - drP;
         }
 
-        if (cr > 0) {
+        if (effectiveCrP > 0) {
           periodTopupsList.push(l);
         }
       }
     });
 
     if (!setOpeningDone) {
-      cashOpen = runningCash;
-      upiOpen = runningUpi;
+      cashOpenPaise = runningCashPaise;
+      upiOpenPaise = runningUpiPaise;
     }
 
-    const cashClose = cashOpen + cashIn - cashOut;
-    const upiClose = upiOpen + upiIn - upiOut;
+    // Prefer 100M-row PostgreSQL exact numbers when available and searchQuery is empty
+    const cashOpen = exactSummary ? roundINR(exactSummary.flow.opening_cash) : fromPaise(cashOpenPaise);
+    const upiOpen = exactSummary ? roundINR(exactSummary.flow.opening_upi) : fromPaise(upiOpenPaise);
+    const cashIn = exactSummary ? roundINR(exactSummary.flow.cash_inflow) : fromPaise(cashInPaise);
+    const cashOut = exactSummary ? roundINR(exactSummary.flow.cash_outflow) : fromPaise(cashOutPaise);
+    const upiIn = exactSummary ? roundINR(exactSummary.flow.upi_inflow) : fromPaise(upiInPaise);
+    const upiOut = exactSummary ? roundINR(exactSummary.flow.upi_outflow) : fromPaise(upiOutPaise);
+
+    const cashClose = roundINR(cashOpen + cashIn - cashOut);
+    const upiClose = roundINR(upiOpen + upiIn - upiOut);
 
     const openingReserve =
       channelFilter === 'Physical_Cash'
         ? cashOpen
         : channelFilter === 'Online_UPI'
         ? upiOpen
-        : cashOpen + upiOpen;
+        : roundINR(cashOpen + upiOpen);
 
     const totalInflows =
       channelFilter === 'Physical_Cash'
         ? cashIn
         : channelFilter === 'Online_UPI'
         ? upiIn
-        : cashIn + upiIn;
+        : roundINR(cashIn + upiIn);
 
     const totalOutflowsLedger =
       channelFilter === 'Physical_Cash'
         ? cashOut
         : channelFilter === 'Online_UPI'
         ? upiOut
-        : cashOut + upiOut;
+        : roundINR(cashOut + upiOut);
 
     const closingReserve =
       channelFilter === 'Physical_Cash'
         ? cashClose
         : channelFilter === 'Online_UPI'
         ? upiClose
-        : cashClose + upiClose;
+        : roundINR(cashClose + upiClose);
 
-    const totalSources = openingReserve + totalInflows;
+    const totalSources = roundINR(openingReserve + totalInflows);
 
-    // Outflow Breakdown by Parent Category from Approved Vouchers
-    let directCost = 0;
-    let shopOverhead = 0;
-    let repairsTech = 0;
-    let travelLogistics = 0;
-    let staffIncentives = 0;
-    let otherSpend = 0;
+    // Outflow Breakdown by Parent Category from Approved Vouchers (paise-exact)
+    let directCostP = 0;
+    let shopOverheadP = 0;
+    let repairsTechP = 0;
+    let travelLogisticsP = 0;
+    let staffIncentivesP = 0;
+    let otherSpendP = 0;
 
-    const parentGroupMap = new Map<string, { count: number; total: number; direct: boolean }>();
+    const parentGroupMap = new Map<string, { count: number; totalPaise: number; direct: boolean }>();
 
     filteredApprovedVouchers.forEach((v) => {
-      const amt = Number(v.total_amount) || 0;
+      const amtP = toPaise(v.total_amount);
       const cat = v.category_name || 'Uncategorized';
       const parent = getParentCategory(cat);
 
@@ -401,40 +435,51 @@ export const MoneyTrail: React.FC = () => {
         cat.includes('Fall & Biding');
 
       if (isDirect) {
-        directCost += amt;
+        directCostP += amtP;
       } else if (parent.includes('Repair') || parent.includes('Maintenance')) {
-        repairsTech += amt;
+        repairsTechP += amtP;
       } else if (parent.includes('Travelling') || parent.includes('Conveyance')) {
-        travelLogistics += amt;
+        travelLogisticsP += amtP;
       } else if (parent.includes('Employee') || cat.includes('Salary') || cat.includes('Welfare')) {
-        staffIncentives += amt;
+        staffIncentivesP += amtP;
       } else if (parent.includes('Office') || parent.includes('Customer Services') || parent.includes('Packing')) {
-        shopOverhead += amt;
+        shopOverheadP += amtP;
       } else {
-        otherSpend += amt;
+        otherSpendP += amtP;
       }
 
-      const prev = parentGroupMap.get(parent) || { count: 0, total: 0, direct: isDirect };
+      const prev = parentGroupMap.get(parent) || { count: 0, totalPaise: 0, direct: isDirect };
       parentGroupMap.set(parent, {
         count: prev.count + 1,
-        total: prev.total + amt,
+        totalPaise: prev.totalPaise + amtP,
         direct: isDirect,
       });
     });
 
-    const totalVoucherExpense =
-      directCost + shopOverhead + repairsTech + travelLogistics + staffIncentives + otherSpend;
-    const reconciliationGap = Math.abs(totalSources - totalOutflowsLedger - closingReserve);
-    const isBalanced = reconciliationGap < 1.0;
+    const directCost = fromPaise(directCostP);
+    const storeOpsTotal = fromPaise(shopOverheadP);
+    const repairsTech = fromPaise(repairsTechP);
+    const travelLogistics = fromPaise(travelLogisticsP);
+    const staffIncentives = fromPaise(staffIncentivesP);
+    const otherSpend = fromPaise(otherSpendP);
+
+    const totalVoucherExpense = fromPaise(
+      directCostP + shopOverheadP + repairsTechP + travelLogisticsP + staffIncentivesP + otherSpendP
+    );
+    const reconciliationGap = roundINR(Math.abs(totalSources - totalOutflowsLedger - closingReserve));
+    const isBalanced = reconciliationGap < 0.01;
 
     const sortedParentGroups = Array.from(parentGroupMap.entries())
-      .map(([name, data]) => ({
-        name,
-        count: data.count,
-        total: data.total,
-        direct: data.direct,
-        percentage: totalVoucherExpense > 0 ? (data.total / totalVoucherExpense) * 100 : 0,
-      }))
+      .map(([name, data]) => {
+        const total = fromPaise(data.totalPaise);
+        return {
+          name,
+          count: data.count,
+          total,
+          direct: data.direct,
+          percentage: totalVoucherExpense > 0 ? (total / totalVoucherExpense) * 100 : 0,
+        };
+      })
       .sort((a, b) => b.total - a.total);
 
     return {
@@ -451,12 +496,12 @@ export const MoneyTrail: React.FC = () => {
       totalSources,
       totalOutflowsLedger,
       closingReserve,
-      netMovement: totalInflows - totalOutflowsLedger,
+      netMovement: roundINR(totalInflows - totalOutflowsLedger),
       reconciliationGap,
       isBalanced,
       directCost,
-      shopOverhead: totalVoucherExpense - directCost,
-      storeOpsTotal: shopOverhead,
+      shopOverhead: roundINR(totalVoucherExpense - directCost),
+      storeOpsTotal,
       repairsTech,
       travelLogistics,
       staffIncentives,
@@ -473,6 +518,7 @@ export const MoneyTrail: React.FC = () => {
     currentBranchUpi,
     channelFilter,
     filteredApprovedVouchers,
+    exactSummary,
   ]);
 
   // Chronological Full Entry Trail
@@ -511,13 +557,13 @@ export const MoneyTrail: React.FC = () => {
       (a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
     );
 
-    let running = moneyFlowData.openingReserve;
+    let runningPaise = toPaise(moneyFlowData.openingReserve);
     return sorted.map((l) => {
-      const cr = Number(l.credit_amount) || 0;
-      const dr = Number(l.debit_amount) || 0;
-      const isInflow = cr > 0;
-      const amt = isInflow ? cr : dr;
-      running += cr - dr;
+      const crP = toPaise(l.credit_amount);
+      const drP = toPaise(l.debit_amount);
+      const isInflow = crP > 0;
+      const amt = fromPaise(isInflow ? crP : drP);
+      runningPaise += crP - drP;
 
       const matchedVoucher = voucherMap.get(l.reference_number);
 
@@ -539,7 +585,7 @@ export const MoneyTrail: React.FC = () => {
           : l.transaction_type,
         channel: l.wallet_type === 'UPI' ? 'UPI' : 'Cash',
         amount: amt,
-        runningBalance: running,
+        runningBalance: fromPaise(runningPaise),
         remarks: l.remarks || matchedVoucher?.remarks || '',
         voucherRaw: matchedVoucher,
       };
@@ -643,17 +689,12 @@ export const MoneyTrail: React.FC = () => {
       <div className="border-b border-slate-200/80 dark:border-[#242424] bg-white dark:bg-[#141414] px-4 sm:px-6 py-4">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <h1 className="text-xl sm:text-2xl font-medium tracking-tight text-slate-900 dark:text-[#EDEDED] font-sans flex items-center gap-2">
-                <ArrowLeftRight className="w-5 h-5 text-[#3ecf8e]" />
-                <span>Money Trail</span>
-              </h1>
-              <span className="px-2 py-0.5 rounded-[4px] text-[10px] font-mono bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/20 font-medium">
-                CEO, Founder &amp; CA View
-              </span>
-            </div>
+            <h1 className="text-xl sm:text-2xl font-medium tracking-tight text-slate-900 dark:text-[#EDEDED] font-sans flex items-center gap-2">
+              <ArrowLeftRight className="w-5 h-5 text-[#3ecf8e]" />
+              <span>Money Trail</span>
+            </h1>
             <p className="text-xs text-slate-500 dark:text-[#888888] font-sans mt-0.5">
-              Where money came from, where it went, monthly spend trends, runway and supplier overview.
+              Cash &amp; UPI inflows, outflows, monthly trends, runway and supplier summary.
             </p>
           </div>
 
@@ -871,62 +912,36 @@ export const MoneyTrail: React.FC = () => {
         {activeTab === 'flow' && (
           <div className="space-y-6">
             {/* 4 Summary Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="rounded-[12px] p-4 bg-white dark:bg-[#181818] border border-slate-200 dark:border-[#262626] shadow-xs">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-[#888888] mb-1">
-                  <span>TOTAL MONEY AVAILABLE</span>
-                  <ArrowDownRight className="w-4 h-4 text-[#3ecf8e]" />
-                </div>
-                <div className="text-xl xl:text-2xl font-bold font-mono truncate text-[#3ecf8e]">
-                  {formatINR(moneyFlowData.totalSources)}
-                </div>
-                <div className="text-xs text-slate-500 mt-1">
-                  Opening ({formatCompactINR(moneyFlowData.openingReserve)}) + Inflows ({formatCompactINR(moneyFlowData.totalInflows)})
-                </div>
-              </div>
-
-              <div className="rounded-[12px] p-4 bg-white dark:bg-[#181818] border border-slate-200 dark:border-[#262626] shadow-xs">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-[#888888] mb-1">
-                  <span>TOTAL MONEY SPENT</span>
-                  <ArrowUpRight className="w-4 h-4 text-rose-400" />
-                </div>
-                <div className="text-xl xl:text-2xl font-bold font-mono truncate text-rose-500 dark:text-rose-400">
-                  {formatINR(moneyFlowData.totalOutflowsLedger)}
-                </div>
-                <div className="text-xs text-slate-500 mt-1">
-                  Cash: {formatCompactINR(moneyFlowData.cashOut)} · UPI: {formatCompactINR(moneyFlowData.upiOut)}
-                </div>
-              </div>
-
-              <div className="rounded-[12px] p-4 bg-white dark:bg-[#181818] border border-slate-200 dark:border-[#262626] shadow-xs">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-[#888888] mb-1">
-                  <span>NET CHANGE IN PERIOD</span>
-                  <ArrowLeftRight className="w-4 h-4 text-indigo-400" />
-                </div>
-                <div
-                  className={cn(
-                    'text-xl xl:text-2xl font-bold font-mono truncate',
-                    moneyFlowData.netMovement >= 0 ? 'text-[#3ecf8e]' : 'text-amber-500'
-                  )}
-                >
-                  {moneyFlowData.netMovement >= 0 ? '+' : ''}
-                  {formatINR(moneyFlowData.netMovement)}
-                </div>
-                <div className="text-xs text-slate-500 mt-1">Inflows minus Outflows</div>
-              </div>
-
-              <div className="rounded-[12px] p-4 bg-white dark:bg-[#181818] border border-slate-200 dark:border-[#262626] shadow-xs">
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-[#888888] mb-1">
-                  <span>CLOSING BALANCE IN HAND</span>
-                  <Wallet className="w-4 h-4 text-sky-400" />
-                </div>
-                <div className="text-xl xl:text-2xl font-bold font-mono truncate text-slate-900 dark:text-white">
-                  {formatINR(moneyFlowData.closingReserve)}
-                </div>
-                <div className="text-xs text-slate-500 mt-1">
-                  Cash Box: {formatCompactINR(moneyFlowData.cashClose)} · UPI: {formatCompactINR(moneyFlowData.upiClose)}
-                </div>
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <MetricCard
+                label="Available Funds"
+                value={<span className="text-[#3ecf8e]">{formatINR(moneyFlowData.totalSources)}</span>}
+                subValue={`Opening ${formatCleanINR(moneyFlowData.openingReserve)} · In ${formatCleanINR(moneyFlowData.totalInflows)}`}
+                icon={ArrowDownRight}
+              />
+              <MetricCard
+                label="Total Spent"
+                value={<span className="text-rose-500 dark:text-rose-400">{formatINR(moneyFlowData.totalOutflowsLedger)}</span>}
+                subValue={`Cash ${formatCleanINR(moneyFlowData.cashOut)} · UPI ${formatCleanINR(moneyFlowData.upiOut)}`}
+                icon={ArrowUpRight}
+              />
+              <MetricCard
+                label="Net Change"
+                value={
+                  <span className={moneyFlowData.netMovement >= 0 ? 'text-[#3ecf8e]' : 'text-amber-500'}>
+                    {moneyFlowData.netMovement >= 0 ? '+' : ''}
+                    {formatINR(moneyFlowData.netMovement)}
+                  </span>
+                }
+                subValue="Inflows minus outflows"
+                icon={ArrowLeftRight}
+              />
+              <MetricCard
+                label="Closing Balance"
+                value={formatINR(moneyFlowData.closingReserve)}
+                subValue={`Cash ${formatCleanINR(moneyFlowData.cashClose)} · UPI ${formatCleanINR(moneyFlowData.upiClose)}`}
+                icon={Wallet}
+              />
             </div>
 
             {/* Clean Reconciliation Status Banner */}

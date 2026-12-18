@@ -5,10 +5,11 @@ import { useUIStore } from '@/store/uiStore';
 import { erpService } from '@/lib/erpService';
 import { SecurityAuditLog } from '@/types/database';
 import { AccessDeniedView } from '@/components/common/AccessDeniedView';
+import { MetricCard } from '@/components/ui/MetricCard';
 import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { showToast } from '@/components/ui/ToastContainer';
-import { formatINR, cn, triggerHaptic, formatDate } from '@/lib/utils';
+import { formatINR, cn, triggerHaptic, formatDate, normalizeDateToYMD } from '@/lib/utils';
 import { matchesSmartSearch } from '@/lib/smartSearch';
 import {
   ShieldCheck,
@@ -194,7 +195,7 @@ export const AuditLogPage: React.FC = () => {
     else setIsRefreshing(true);
 
     try {
-      const data = await erpService.getSecurityAuditLogs(1000);
+      const data = await erpService.getSecurityAuditLogs(5000);
       setLogs(data);
       setLastSynced(new Date());
     } catch (err: any) {
@@ -255,7 +256,7 @@ export const AuditLogPage: React.FC = () => {
       }
 
       // 3. Date Preset
-      const logDate = (log.created_at || '').slice(0, 10);
+      const logDate = normalizeDateToYMD(log.created_at) || (log.created_at || '').slice(0, 10);
       if (datePreset === 'today' && logDate !== todayStr) return false;
       if (datePreset === 'yesterday' && logDate !== yesterdayStr) return false;
       if (datePreset === '7days' && logDate < sevenDaysAgoStr) return false;
@@ -285,7 +286,8 @@ export const AuditLogPage: React.FC = () => {
     const operatorsSet = new Set<string>();
 
     logs.forEach((log) => {
-      if ((log.created_at || '').slice(0, 10) === todayStr) todayCount++;
+      const logDate = normalizeDateToYMD(log.created_at) || (log.created_at || '').slice(0, 10);
+      if (logDate === todayStr) todayCount++;
       const action = log.action_type || '';
       if (action.includes('Void') || action.includes('Delete') || action.includes('Update') || action.includes('Lock')) {
         criticalCount++;
@@ -361,66 +363,31 @@ export const AuditLogPage: React.FC = () => {
         {/* ========================================================================= */}
         {/* 2. STATS KPI HERO CARDS                                                    */}
         {/* ========================================================================= */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <div className="p-4 rounded-[12px] bg-white dark:bg-[#171717] border border-slate-200 dark:border-[#242424] shadow-2xs space-y-1">
-            <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-zinc-400 block">
-              Total Logged Records
-            </span>
-            <div className="flex items-baseline justify-between">
-              <span className="text-xl sm:text-2xl font-bold font-mono text-slate-900 dark:text-white">
-                {stats.total.toLocaleString()}
-              </span>
-              <Shield className="w-4 h-4 text-[#3ecf8e]" />
-            </div>
-            <span className="text-[10px] text-slate-400 dark:text-zinc-500">
-              Verified audit records
-            </span>
-          </div>
-
-          <div className="p-4 rounded-[12px] bg-white dark:bg-[#171717] border border-slate-200 dark:border-[#242424] shadow-2xs space-y-1">
-            <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-zinc-400 block">
-              Today's Shift Activity
-            </span>
-            <div className="flex items-baseline justify-between">
-              <span className="text-xl sm:text-2xl font-bold font-mono text-emerald-600 dark:text-[#3ecf8e]">
-                {stats.today.toLocaleString()}
-              </span>
-              <Clock className="w-4 h-4 text-emerald-500" />
-            </div>
-            <span className="text-[10px] text-slate-400 dark:text-zinc-500">
-              Actions since shift opening
-            </span>
-          </div>
-
-          <div className="p-4 rounded-[12px] bg-white dark:bg-[#171717] border border-slate-200 dark:border-[#242424] shadow-2xs space-y-1">
-            <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-zinc-400 block">
-              Critical Actions
-            </span>
-            <div className="flex items-baseline justify-between">
-              <span className="text-xl sm:text-2xl font-bold font-mono text-rose-600 dark:text-rose-400">
-                {stats.critical.toLocaleString()}
-              </span>
-              <AlertTriangle className="w-4 h-4 text-rose-500" />
-            </div>
-            <span className="text-[10px] text-slate-400 dark:text-zinc-500">
-              Voids, Deletes &amp; Updates
-            </span>
-          </div>
-
-          <div className="p-4 rounded-[12px] bg-white dark:bg-[#171717] border border-slate-200 dark:border-[#242424] shadow-2xs space-y-1">
-            <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-zinc-400 block">
-              Active Operators
-            </span>
-            <div className="flex items-baseline justify-between">
-              <span className="text-xl sm:text-2xl font-bold font-mono text-blue-600 dark:text-blue-400">
-                {stats.operators}
-              </span>
-              <User className="w-4 h-4 text-blue-500" />
-            </div>
-            <span className="text-[10px] text-slate-400 dark:text-zinc-500">
-              Managers, Cashiers &amp; Admins
-            </span>
-          </div>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <MetricCard
+            label="Total Records"
+            value={loading && logs.length === 0 ? '…' : stats.total.toLocaleString()}
+            subValue="Verified audit trail"
+            icon={Shield}
+          />
+          <MetricCard
+            label="Today's Activity"
+            value={loading && logs.length === 0 ? '…' : stats.today.toLocaleString()}
+            subValue="Events recorded today"
+            icon={Clock}
+          />
+          <MetricCard
+            label="Critical Actions"
+            value={loading && logs.length === 0 ? '…' : stats.critical.toLocaleString()}
+            subValue="Voids, deletes & updates"
+            icon={AlertTriangle}
+          />
+          <MetricCard
+            label="Active Operators"
+            value={loading && logs.length === 0 ? '…' : String(stats.operators)}
+            subValue="Users across shifts"
+            icon={User}
+          />
         </div>
 
         {/* ========================================================================= */}
@@ -602,15 +569,15 @@ export const AuditLogPage: React.FC = () => {
             <table className="w-full border-collapse text-left text-xs font-mono">
               <thead className="sticky top-0 z-10">
                 <tr className="border-b border-slate-200 dark:border-[#242424] bg-slate-50 dark:bg-[#141414] text-[11px] text-slate-500 dark:text-[#A1A1A1] font-sans font-medium select-none">
-                  {!hiddenCols.has('seq') && <th className="py-2.5 px-3 whitespace-nowrap">#</th>}
-                  {!hiddenCols.has('timestamp') && <th className="py-2.5 px-3 whitespace-nowrap">Timestamp</th>}
-                  {!hiddenCols.has('code') && <th className="py-2.5 px-3 whitespace-nowrap">Audit Code</th>}
-                  {!hiddenCols.has('operator') && <th className="py-2.5 px-3 whitespace-nowrap">Operator</th>}
-                  {!hiddenCols.has('action') && <th className="py-2.5 px-3 whitespace-nowrap">Action Type</th>}
-                  {!hiddenCols.has('target') && <th className="py-2.5 px-3 whitespace-nowrap">Target</th>}
-                  {!hiddenCols.has('description') && <th className="py-2.5 px-3 whitespace-nowrap">Event Description &amp; Reason</th>}
-                  {!hiddenCols.has('ip') && <th className="py-2.5 px-3 whitespace-nowrap">IP / Network</th>}
-                  {!hiddenCols.has('inspect') && <th className="py-2.5 px-3 text-right whitespace-nowrap">Inspect</th>}
+                  {!hiddenCols.has('seq') && <th className="py-2.5 px-2 whitespace-nowrap">#</th>}
+                  {!hiddenCols.has('timestamp') && <th className="py-2.5 px-2 whitespace-nowrap">Timestamp</th>}
+                  {!hiddenCols.has('code') && <th className="py-2.5 px-2 whitespace-nowrap">Audit Code</th>}
+                  {!hiddenCols.has('operator') && <th className="py-2.5 px-2 whitespace-nowrap">Operator</th>}
+                  {!hiddenCols.has('action') && <th className="py-2.5 px-2 whitespace-nowrap">Action Type</th>}
+                  {!hiddenCols.has('target') && <th className="py-2.5 px-2 whitespace-nowrap">Target</th>}
+                  {!hiddenCols.has('description') && <th className="py-2.5 px-2 whitespace-nowrap">Event &amp; Reason</th>}
+                  {!hiddenCols.has('ip') && <th className="py-2.5 px-2 whitespace-nowrap">IP / Network</th>}
+                  {!hiddenCols.has('inspect') && <th className="py-2.5 px-2 text-right whitespace-nowrap">Inspect</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-[#242424]">
@@ -655,14 +622,14 @@ export const AuditLogPage: React.FC = () => {
                       >
                         {/* # */}
                         {!hiddenCols.has('seq') && (
-                          <td className="py-2.5 px-3 text-slate-400 dark:text-zinc-500 font-mono text-[11px] whitespace-nowrap">
+                          <td className="py-2.5 px-2 text-slate-400 dark:text-zinc-500 font-mono text-[11px] whitespace-nowrap">
                             #{rowSeq}
                           </td>
                         )}
 
                         {/* Timestamp */}
                         {!hiddenCols.has('timestamp') && (
-                          <td className="py-2.5 px-3 whitespace-nowrap">
+                          <td className="py-2.5 px-2 whitespace-nowrap">
                             <div className="flex flex-col gap-0.5">
                               <span className="font-semibold text-slate-900 dark:text-white font-mono text-xs">
                                 {formatDate(log.created_at, 'dd MMM yyyy, HH:mm:ss')}
@@ -677,7 +644,7 @@ export const AuditLogPage: React.FC = () => {
 
                         {/* Audit Code */}
                         {!hiddenCols.has('code') && (
-                          <td className="py-2.5 px-3 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                          <td className="py-2.5 px-2 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
                               onClick={() => handleCopy(log.audit_number, 'Audit Code')}
@@ -696,7 +663,7 @@ export const AuditLogPage: React.FC = () => {
 
                         {/* Operator */}
                         {!hiddenCols.has('operator') && (
-                          <td className="py-2.5 px-3 whitespace-nowrap">
+                          <td className="py-2.5 px-2 whitespace-nowrap">
                             <div className="space-y-0.5">
                               <span className="font-semibold text-slate-900 dark:text-white block font-sans text-xs">
                                 {log.user_name || 'System Operator'}
@@ -715,7 +682,7 @@ export const AuditLogPage: React.FC = () => {
 
                         {/* Action Type */}
                         {!hiddenCols.has('action') && (
-                          <td className="py-2.5 px-3 whitespace-nowrap">
+                          <td className="py-2.5 px-2 whitespace-nowrap">
                             <span
                               className={cn(
                                 'inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] font-mono text-[11px] font-semibold border',
@@ -731,20 +698,29 @@ export const AuditLogPage: React.FC = () => {
 
                         {/* Target */}
                         {!hiddenCols.has('target') && (
-                          <td className="py-2.5 px-3 whitespace-nowrap font-mono text-slate-800 dark:text-zinc-200 text-xs font-semibold">
+                          <td
+                            title={log.target_identifier || log.target_entity || '—'}
+                            className="py-2.5 px-2 max-w-[125px] truncate font-mono text-slate-800 dark:text-zinc-200 text-xs font-semibold"
+                          >
                             {log.target_identifier || log.target_entity || '—'}
                           </td>
                         )}
 
                         {/* Description & Reason */}
                         {!hiddenCols.has('description') && (
-                          <td className="py-2.5 px-3 max-w-md">
+                          <td className="py-2.5 px-2 max-w-[165px] xl:max-w-[200px]">
                             <div className="space-y-0.5">
-                              <span className="font-sans text-xs text-slate-900 dark:text-zinc-200 block truncate">
+                              <span
+                                title={log.event_description}
+                                className="font-sans text-xs text-slate-900 dark:text-zinc-200 block truncate"
+                              >
                                 {log.event_description}
                               </span>
                               {log.justification && (
-                                <span className="text-[11px] text-amber-700 dark:text-amber-300 italic font-sans block truncate">
+                                <span
+                                  title={log.justification}
+                                  className="text-[11px] text-amber-700 dark:text-amber-300 italic font-sans block truncate"
+                                >
                                   &ldquo;{log.justification}&rdquo;
                                 </span>
                               )}
@@ -754,14 +730,17 @@ export const AuditLogPage: React.FC = () => {
 
                         {/* IP / Network */}
                         {!hiddenCols.has('ip') && (
-                          <td className="py-2.5 px-3 whitespace-nowrap text-slate-500 dark:text-zinc-400 font-mono text-[11px]">
+                          <td
+                            title={log.ip_address || 'Showroom LAN'}
+                            className="py-2.5 px-2 max-w-[120px] truncate text-slate-500 dark:text-zinc-400 font-mono text-[11px]"
+                          >
                             {log.ip_address || 'Showroom LAN'}
                           </td>
                         )}
 
                         {/* Inspect */}
                         {!hiddenCols.has('inspect') && (
-                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <td className="py-2.5 px-2 text-right whitespace-nowrap">
                             <button
                               type="button"
                               onClick={(e) => {

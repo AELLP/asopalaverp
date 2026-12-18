@@ -40,10 +40,10 @@ export const DailyCashDrawerStatement: React.FC<DailyCashDrawerStatementProps> =
 }) => {
   const [isExpanded, setIsExpanded] = useState<boolean>(defaultExpanded);
 
-  // Internal data state if not passed as props
+  // Internal data state if not passed as props (start at 0, never fabricate phantom balances)
   const [internalLedger, setInternalLedger] = useState<WalletLedger[]>([]);
-  const [internalCash, setInternalCash] = useState<number>(100000);
-  const [internalUpi, setInternalUpi] = useState<number>(208569);
+  const [internalCash, setInternalCash] = useState<number>(0);
+  const [internalUpi, setInternalUpi] = useState<number>(0);
 
   // Fetch missing data if not provided via props
   useEffect(() => {
@@ -64,8 +64,8 @@ export const DailyCashDrawerStatement: React.FC<DailyCashDrawerStatementProps> =
         if (isMounted) {
           if (ledgerData) setInternalLedger(ledgerData);
           if (walletData) {
-            setInternalCash(Number(walletData.cash_balance) || 100000);
-            setInternalUpi(Number(walletData.upi_balance) || 208569);
+            setInternalCash(Number(walletData.cash_balance ?? 0));
+            setInternalUpi(Number(walletData.upi_balance ?? 0));
           }
         }
       } catch (err) {

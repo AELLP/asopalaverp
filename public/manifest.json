@@ -1,7 +1,7 @@
 {
-  "name": "Asopalav ERP - Showroom Counter & Treasury",
+  "name": "Asopalav ERP — Showroom Treasury & Expense Ledger",
   "short_name": "Asopalav ERP",
-  "description": "Enterprise Retail Expense Voucher & Daily Cash Closing System",
+  "description": "Enterprise showroom expense ledger, cash drawer and UPI treasury reconciliation, staff advances, Tally Prime export, and real-time audit ERP.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#141414",

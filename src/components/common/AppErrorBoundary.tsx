@@ -33,9 +33,9 @@ export class AppErrorBoundary extends Component<Props, State> {
       error?.name === 'ChunkLoadError';
 
     if (isChunkLoadFailed) {
-      const hasRetried = sessionStorage.getItem('asopalav_chunk_reload');
-      if (!hasRetried) {
-        sessionStorage.setItem('asopalav_chunk_reload', 'true');
+      const lastReload = Number(sessionStorage.getItem('asopalav_last_chunk_reload') || '0');
+      if (navigator.onLine !== false && Date.now() - lastReload > 60000) {
+        sessionStorage.setItem('asopalav_last_chunk_reload', String(Date.now()));
         window.location.reload();
       }
     }

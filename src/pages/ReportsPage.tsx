@@ -5,13 +5,14 @@ import { useBranchStore } from '@/store/branchStore';
 import { useVoucherStore } from '@/store/voucherStore';
 import { useUIStore } from '@/store/uiStore';
 import { useVouchers } from '@/hooks/useVouchers';
-import { erpService } from '@/lib/erpService';
+import { erpService, ExactFinancialSummary, ExactDailyCashSummary } from '@/lib/erpService';
 import { calculateDailyCashBalances } from '@/lib/dailyCashBalance';
+import { toPaise, fromPaise, roundINR } from '@/lib/moneyMath';
 import { WalletLedger, VoucherSplit, StaffAdvance } from '@/types/database';
 import { MetricCard } from '@/components/ui/MetricCard';
 import { DateRangePicker } from '@/components/ui/DateRangePicker';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
-import { formatINR, formatCompactINR, normalizeDateToYMD, cn, triggerHaptic } from '@/lib/utils';
+import { formatINR, formatCompactINR, formatCleanINR, normalizeDateToYMD, cn, triggerHaptic } from '@/lib/utils';
 import { matchesSmartSearch } from '@/lib/smartSearch';
 import { showToast } from '@/components/ui/ToastContainer';
 import {
@@ -124,6 +125,8 @@ export const ReportsPage: React.FC = () => {
   const [hierarchyRevision, setHierarchyRevision] = useState(0);
   const [isBudgetEditorOpen, setIsBudgetEditorOpen] = useState(false);
   const [budgetDrafts, setBudgetDrafts] = useState<Record<string, string>>({});
+  const [exactSummary, setExactSummary] = useState<ExactFinancialSummary | null>(null);
+  const [exactDaily, setExactDaily] = useState<ExactDailyCashSummary | null>(null);
 
   const divisionBudgets = useMemo(() => {
     void hierarchyRevision;
@@ -160,11 +163,11 @@ export const ReportsPage: React.FC = () => {
     };
   }, [refreshVouchers]);
 
-  // Current physical cash in branch wallet
+  // Current physical cash in branch wallet (0 if unset, never fabricate phantom ₹1,00,000)
   const currentBranchCash = useMemo(() => {
     const targetKey = selectedBranchFilter === 'ALL' ? 'ALL' : selectedBranchFilter;
     const w = wallets[targetKey] || wallets['Aellp-ASI'];
-    return w ? Number(w.cash_balance) || 100000 : 100000;
+    return w ? Number(w.cash_balance ?? 0) : 0;
   }, [wallets, selectedBranchFilter]);
 
   // Load wallet ledger, EOD till closing locks, and staff advances independently
@@ -192,8 +195,12 @@ export const ReportsPage: React.FC = () => {
     loadExtras();
     const handleWalletUpdate = () => loadExtras();
     window.addEventListener('asopalav:wallet-updated', handleWalletUpdate);
+    window.addEventListener('asopalav:ledger-updated', handleWalletUpdate);
+    window.addEventListener('asopalav:vouchers-updated', handleWalletUpdate);
     return () => {
       window.removeEventListener('asopalav:wallet-updated', handleWalletUpdate);
+      window.removeEventListener('asopalav:ledger-updated', handleWalletUpdate);
+      window.removeEventListener('asopalav:vouchers-updated', handleWalletUpdate);
     };
   }, [loadExtras]);
 
@@ -242,16 +249,88 @@ export const ReportsPage: React.FC = () => {
     }
   }, [timeRange, customStartDate, customEndDate]);
 
-  // Daily Cash Opening & Closing Engine
+  // Fetch 100M-scale exact PostgreSQL summary whenever branch or date range changes
+  useEffect(() => {
+    let active = true;
+    const s = dateBounds.start !== '1970-01-01' ? dateBounds.start : null;
+    const e = dateBounds.end !== '2099-12-31' ? dateBounds.end : null;
+    Promise.all([
+      erpService.getExactFinancialSummary(selectedBranchFilter, s, e),
+      erpService.getExactDailyCashSummary(selectedBranchFilter, s, e),
+    ])
+      .then(([summaryRes, dailyRes]) => {
+        if (active) {
+          setExactSummary(summaryRes);
+          setExactDaily(dailyRes);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [selectedBranchFilter, dateBounds.start, dateBounds.end, ledgerEntries.length]);
+
+  // Daily Cash Opening & Closing Engine (100M-row server RPC when available, paise-exact local fallback)
   const dailyCashFlow = useMemo(() => {
-    return calculateDailyCashBalances(
+    const localSummary = calculateDailyCashBalances(
       ledgerEntries,
       currentBranchCash,
       dateBounds.start !== '1970-01-01' ? dateBounds.start : undefined,
       dateBounds.end !== '2099-12-31' ? dateBounds.end : undefined,
       activeVouchersList
     );
-  }, [ledgerEntries, currentBranchCash, dateBounds, activeVouchersList]);
+
+    if (!exactDaily || !Array.isArray(exactDaily.days) || exactDaily.days.length === 0) {
+      return localSummary;
+    }
+
+    const entriesByDate = new Map<string, WalletLedger[]>();
+    localSummary.days.forEach((d) => entriesByDate.set(d.date, d.entries));
+
+    const serverDays = exactDaily.days.map((d) => {
+      let displayDate = d.date;
+      try {
+        displayDate = format(new Date(`${d.date}T12:00:00`), 'dd MMM yyyy, EEE');
+      } catch {}
+      return {
+        date: d.date,
+        displayDate,
+        opening: roundINR(d.opening),
+        inflow: roundINR(d.inflow),
+        outflow: roundINR(d.outflow),
+        net: roundINR(d.net),
+        closing: roundINR(d.closing),
+        count: Number(d.tx_count || 0),
+        entries: entriesByDate.get(d.date) || [],
+      };
+    });
+
+    const chrono = [...serverDays].sort((a, b) => a.date.localeCompare(b.date));
+    const periodInflows = fromPaise(chrono.reduce((sum, d) => sum + toPaise(d.inflow), 0));
+    const periodOutflows = fromPaise(chrono.reduce((sum, d) => sum + toPaise(d.outflow), 0));
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    const todayDay = serverDays.find((d) => d.date === todayStr);
+
+    return {
+      ...localSummary,
+      periodOpening: chrono[0]?.opening ?? localSummary.periodOpening,
+      periodClosing: chrono[chrono.length - 1]?.closing ?? localSummary.periodClosing,
+      periodInflows,
+      periodOutflows,
+      periodNet: roundINR(periodInflows - periodOutflows),
+      currentWalletCash: roundINR(exactDaily.current_wallet_cash),
+      days: serverDays,
+      today: todayDay
+        ? {
+            opening: todayDay.opening,
+            inflow: todayDay.inflow,
+            outflow: todayDay.outflow,
+            net: todayDay.net,
+            closing: todayDay.closing,
+          }
+        : localSummary.today,
+    };
+  }, [ledgerEntries, currentBranchCash, dateBounds, activeVouchersList, exactDaily]);
 
   // Filtered Expense Vouchers
   const filteredVouchers = useMemo(() => {
@@ -310,26 +389,46 @@ export const ReportsPage: React.FC = () => {
     );
   }, [filteredVouchers]);
 
-  // Consolidated breakdown of filtered approved vouchers (Cash vs UPI vs Total)
+  // Consolidated breakdown of filtered approved vouchers (server-exact at 100M+ rows, paise-exact local fallback)
   const voucherSummary = useMemo(() => {
-    let total = 0;
-    let cash = 0;
-    let upi = 0;
+    if (exactSummary && selectedMode === 'ALL' && !searchQuery.trim()) {
+      const cashCount = approvedVouchers.filter((v) => v.payment_method === 'Physical_Cash').length;
+      const upiCount = approvedVouchers.filter((v) => v.payment_method === 'Online_UPI').length;
+      return {
+        total: roundINR(exactSummary.vouchers.approved_total),
+        cash: roundINR(exactSummary.vouchers.approved_cash),
+        upi: roundINR(exactSummary.vouchers.approved_upi),
+        count: Number(exactSummary.vouchers.approved_count || approvedVouchers.length),
+        cashCount,
+        upiCount,
+      };
+    }
+
+    let totalPaise = 0;
+    let cashPaise = 0;
+    let upiPaise = 0;
+    let cashCount = 0;
+    let upiCount = 0;
     approvedVouchers.forEach((v) => {
-      const amt = Number(v.total_amount) || 0;
-      total += amt;
-      if (v.payment_method === 'Physical_Cash') cash += amt;
-      else if (v.payment_method === 'Online_UPI') upi += amt;
+      const amtP = toPaise(v.total_amount);
+      totalPaise += amtP;
+      if (v.payment_method === 'Physical_Cash') {
+        cashPaise += amtP;
+        cashCount++;
+      } else if (v.payment_method === 'Online_UPI') {
+        upiPaise += amtP;
+        upiCount++;
+      }
     });
     return {
-      total,
-      cash,
-      upi,
+      total: fromPaise(totalPaise),
+      cash: fromPaise(cashPaise),
+      upi: fromPaise(upiPaise),
       count: approvedVouchers.length,
-      cashCount: approvedVouchers.filter((v) => v.payment_method === 'Physical_Cash').length,
-      upiCount: approvedVouchers.filter((v) => v.payment_method === 'Online_UPI').length,
+      cashCount,
+      upiCount,
     };
-  }, [approvedVouchers]);
+  }, [approvedVouchers, exactSummary, selectedMode, searchQuery]);
 
   // Filtered Staff Advances & Payroll Deductions
   const filteredAdvances = useMemo(() => {
@@ -370,31 +469,42 @@ export const ReportsPage: React.FC = () => {
     });
   }, [advances, selectedBranchFilter, dateBounds, searchQuery]);
 
-  // Staff Advances Summary Metrics
+  // Staff Advances Summary Metrics (server-exact when unfiltered, paise-exact local fallback)
   const advancesSummary = useMemo(() => {
-    let totalDisbursed = 0;
-    let totalRecovered = 0;
-    let totalDue = 0;
+    if (exactSummary && !searchQuery.trim()) {
+      const activeDueCount = filteredAdvances.filter((a) => Number(a.unsettled_balance) > 0).length;
+      return {
+        totalCount: Number(exactSummary.advances.count || filteredAdvances.length),
+        activeDueCount,
+        totalDisbursed: roundINR(exactSummary.advances.total_disbursed),
+        totalRecovered: roundINR(exactSummary.advances.total_bills_submitted + exactSummary.advances.total_cash_returned),
+        totalDue: roundINR(exactSummary.advances.total_unsettled),
+      };
+    }
+
+    let totalDisbursedPaise = 0;
+    let totalRecoveredPaise = 0;
+    let totalDuePaise = 0;
     let activeDueCount = 0;
 
     filteredAdvances.forEach((a) => {
-      const adv = Number(a.advance_amount) || 0;
-      const rec = (Number(a.bills_submitted_amount) || 0) + (Number(a.cash_returned_amount) || 0);
-      const due = Number(a.unsettled_balance) || 0;
-      totalDisbursed += adv;
-      totalRecovered += rec;
-      totalDue += due;
-      if (due > 0) activeDueCount++;
+      const advP = toPaise(a.advance_amount);
+      const recP = toPaise(a.bills_submitted_amount) + toPaise(a.cash_returned_amount);
+      const dueP = toPaise(a.unsettled_balance);
+      totalDisbursedPaise += advP;
+      totalRecoveredPaise += recP;
+      totalDuePaise += dueP;
+      if (dueP > 0) activeDueCount++;
     });
 
     return {
       totalCount: filteredAdvances.length,
       activeDueCount,
-      totalDisbursed,
-      totalRecovered,
-      totalDue,
+      totalDisbursed: fromPaise(totalDisbursedPaise),
+      totalRecovered: fromPaise(totalRecoveredPaise),
+      totalDue: fromPaise(totalDuePaise),
     };
-  }, [filteredAdvances]);
+  }, [filteredAdvances, exactSummary, searchQuery]);
 
   // Automatically load line-level split items for any multi-employee split vouchers in view
   useEffect(() => {
@@ -1930,49 +2040,45 @@ ${voucherXmls}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {/* Card 1: Opening Balance / Scope */}
           <MetricCard
-            label={selectedMode === 'Online_UPI' ? 'UPI Vouchers Count' : 'Opening Cash Balance'}
+            label={selectedMode === 'Online_UPI' ? 'UPI Bills' : 'Opening Cash'}
             value={
               selectedMode === 'Online_UPI' ? (
-                <span className="font-mono tabular-nums text-lg sm:text-xl font-medium text-slate-800 dark:text-white">
-                  {voucherSummary.upiCount} Digital Bills
+                <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-[#EDEDED]">
+                  {voucherSummary.upiCount} Bills
                 </span>
               ) : (
-                <span className="font-mono tabular-nums text-lg sm:text-xl font-medium text-slate-800 dark:text-white">
+                <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-[#EDEDED]">
                   {formatINR(dailyCashFlow.periodOpening)}
                 </span>
               )
             }
             subValue={
               selectedMode === 'Online_UPI'
-                ? 'Online vendor transfers & QR payments'
-                : `Cash in drawer at start of period (${dateBounds.start})`
+                ? 'Digital vendor transfers'
+                : `Period start (${dateBounds.start})`
             }
-            badge={selectedMode === 'Online_UPI' ? 'DIGITAL' : 'OPENING'}
-            badgeColor="neutral"
             icon={selectedMode === 'Online_UPI' ? Smartphone : Coins}
           />
 
           {/* Card 2: Inflows / Topups */}
           <MetricCard
-            label={selectedMode === 'Online_UPI' ? 'Average UPI Voucher' : 'Cash Added (Inflows)'}
+            label={selectedMode === 'Online_UPI' ? 'Avg. UPI Bill' : 'Cash Added'}
             value={
               selectedMode === 'Online_UPI' ? (
-                <span className="font-mono tabular-nums text-lg sm:text-xl font-medium text-sky-600 dark:text-sky-400">
+                <span className="font-mono tabular-nums font-semibold text-sky-600 dark:text-sky-400">
                   {voucherSummary.upiCount > 0 ? formatINR(Math.round(voucherSummary.upi / voucherSummary.upiCount)) : '₹0.00'}
                 </span>
               ) : (
-                <span className="font-mono tabular-nums text-lg sm:text-xl font-medium text-emerald-600 dark:text-[#3ecf8e]">
+                <span className="font-mono tabular-nums font-semibold text-emerald-600 dark:text-[#3ecf8e]">
                   +{formatINR(dailyCashFlow.periodInflows)}
                 </span>
               )
             }
             subValue={
               selectedMode === 'Online_UPI'
-                ? 'Average ticket size for digital expenses'
-                : 'Cash top-ups and drawer deposits'
+                ? 'Average digital ticket'
+                : 'Float top-ups & deposits'
             }
-            badge={selectedMode === 'Online_UPI' ? 'AVG TICKET' : 'INFLOWS'}
-            badgeColor={selectedMode === 'Online_UPI' ? 'neutral' : 'emerald'}
             icon={selectedMode === 'Online_UPI' ? Wallet : TrendingUp}
           />
 
@@ -1980,55 +2086,51 @@ ${voucherXmls}
           <MetricCard
             label={
               selectedMode === 'Physical_Cash'
-                ? 'Cash Outflows (Disbursed)'
+                ? 'Cash Outflows'
                 : selectedMode === 'Online_UPI'
-                ? 'UPI Expenses Disbursed'
-                : 'Total Expenses & Outflows'
+                ? 'UPI Paid Out'
+                : 'Approved Expenses'
             }
             value={
-              <span className="font-mono tabular-nums text-lg sm:text-xl font-medium text-rose-600 dark:text-rose-400">
+              <span className="font-mono tabular-nums font-semibold text-rose-600 dark:text-rose-400">
                 -{formatINR(
                   selectedMode === 'Physical_Cash'
                     ? dailyCashFlow.periodOutflows
                     : selectedMode === 'Online_UPI'
                     ? voucherSummary.upi
-                    : dailyCashFlow.periodOutflows + voucherSummary.upi
+                    : voucherSummary.total
                 )}
               </span>
             }
             subValue={
               selectedMode === 'Physical_Cash'
-                ? `${voucherSummary.cashCount} cash vouchers (${formatCompactINR(voucherSummary.cash)})`
+                ? `${voucherSummary.cashCount} bills (${formatCleanINR(voucherSummary.cash)})`
                 : selectedMode === 'Online_UPI'
-                ? `${voucherSummary.upiCount} UPI vouchers in period`
-                : `Cash: ${formatCompactINR(dailyCashFlow.periodOutflows)} · UPI: ${formatCompactINR(voucherSummary.upi)} (${voucherSummary.count} bills)`
+                ? `${voucherSummary.upiCount} UPI bills`
+                : `${voucherSummary.count} bills · Cash ${formatCleanINR(voucherSummary.cash)}`
             }
-            badge="OUTFLOWS"
-            badgeColor="rose"
             icon={Receipt}
           />
 
           {/* Card 4: Closing Balance / Current Verified Float */}
           <MetricCard
-            label={selectedMode === 'Online_UPI' ? 'Current UPI Balance' : 'Closing Cash Balance'}
+            label={selectedMode === 'Online_UPI' ? 'UPI Balance' : 'Closing Cash'}
             value={
               selectedMode === 'Online_UPI' ? (
-                <span className="font-mono tabular-nums text-lg sm:text-xl font-semibold text-emerald-600 dark:text-[#3ecf8e]">
+                <span className="font-mono tabular-nums font-semibold text-emerald-600 dark:text-[#3ecf8e]">
                   {formatINR(wallets[selectedBranchFilter === 'ALL' ? 'ALL' : selectedBranchFilter]?.upi_balance || 0)}
                 </span>
               ) : (
-                <span className="font-mono tabular-nums text-lg sm:text-xl font-semibold text-emerald-600 dark:text-[#3ecf8e]">
+                <span className="font-mono tabular-nums font-semibold text-emerald-600 dark:text-[#3ecf8e]">
                   {formatINR(dailyCashFlow.periodClosing)}
                 </span>
               )
             }
             subValue={
               selectedMode === 'Online_UPI'
-                ? `Live bank account balance (${selectedBranchFilter === 'ALL' ? 'All Outlets' : selectedBranchFilter})`
-                : `Current cash in drawer: ${formatINR(dailyCashFlow.currentWalletCash)}`
+                ? `${selectedBranchFilter === 'ALL' ? 'All Outlets' : selectedBranchFilter}`
+                : `Live Cash ${formatCleanINR(dailyCashFlow.currentWalletCash)}`
             }
-            badge="CLOSING"
-            badgeColor="emerald"
             icon={Wallet}
           />
         </div>
@@ -2054,7 +2156,7 @@ ${voucherXmls}
                 activeTab === 'daily_cash' ? 'text-[#3ecf8e]' : 'text-slate-400 dark:text-[#707070]'
               )}
             />
-            <span>Daily Cash Statement</span>
+            <span>Daily Cash</span>
             <span
               className={cn(
                 'px-1.5 py-0.2 rounded-[4px] text-[10px] font-mono tabular-nums ml-1',
@@ -2063,7 +2165,7 @@ ${voucherXmls}
                   : 'bg-slate-100 dark:bg-[#1f1f1f] text-slate-500 dark:text-[#707070]'
               )}
             >
-              {dailyCashFlow.days.length} Days
+              {dailyCashFlow.days.length}
             </span>
           </button>
 
@@ -2087,7 +2189,7 @@ ${voucherXmls}
                 activeTab === 'vouchers_register' ? 'text-[#3ecf8e]' : 'text-slate-400 dark:text-[#707070]'
               )}
             />
-            <span>Expense Vouchers Register</span>
+            <span>Voucher Register</span>
             <span
               className={cn(
                 'px-1.5 py-0.2 rounded-[4px] text-[10px] font-mono tabular-nums ml-1',
@@ -2096,7 +2198,7 @@ ${voucherXmls}
                   : 'bg-slate-100 dark:bg-[#1f1f1f] text-slate-500 dark:text-[#707070]'
               )}
             >
-              {approvedVouchers.length} Vouchers
+              {approvedVouchers.length}
             </span>
           </button>
 
@@ -2120,7 +2222,7 @@ ${voucherXmls}
                 activeTab === 'payroll_advances' ? 'text-[#3ecf8e]' : 'text-slate-400 dark:text-[#707070]'
               )}
             />
-            <span>Staff Advances &amp; Deductions</span>
+            <span>Staff Advances</span>
             <span
               className={cn(
                 'px-1.5 py-0.2 rounded-[4px] text-[10px] font-mono tabular-nums ml-1',
@@ -2129,7 +2231,7 @@ ${voucherXmls}
                   : 'bg-slate-100 dark:bg-[#1f1f1f] text-slate-500 dark:text-[#707070]'
               )}
             >
-              {filteredAdvances.length} Records
+              {filteredAdvances.length}
             </span>
           </button>
 
@@ -2162,7 +2264,7 @@ ${voucherXmls}
                   : 'bg-slate-100 dark:bg-[#1f1f1f] text-slate-500 dark:text-[#707070]'
               )}
             >
-              {costCenterReportData.totalDeptsCount} Cost Centers
+              {costCenterReportData.totalDeptsCount}
             </span>
           </button>
 

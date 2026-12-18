@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { supabase } from '@/lib/supabase';
 import { normalizeBranchCode, normalizeBranchId } from '@/lib/utils';
+import { idbGet, idbSet } from '@/lib/indexedDbCache';
+import { showToast } from '@/components/ui/ToastContainer';
 import {
   ExpenseVoucher,
   ExpenseCategory,
@@ -21,6 +23,8 @@ interface MasterDataCache {
 interface VoucherStoreState {
   vouchers: Record<string, ExpenseVoucher[]>; // key: canonical branchId or code or 'ALL'
   vouchersLastFetched: Record<string, number>;
+  isPartialVouchers: Record<string, boolean>;
+  totalVoucherCounts: Record<string, number | null>;
   masterData: MasterDataCache;
   loadingVouchers: boolean;
   loadingMaster: boolean;
@@ -46,6 +50,8 @@ const VOUCHERS_CACHE_TTL = 10 * 60 * 1000;
 export const useVoucherStore = create<VoucherStoreState>((set, get) => ({
   vouchers: {},
   vouchersLastFetched: {},
+  isPartialVouchers: {},
+  totalVoucherCounts: {},
   masterData: {
     categories: [],
     departments: [],
@@ -137,44 +143,151 @@ export const useVoucherStore = create<VoucherStoreState>((set, get) => ({
 
     vouchersInFlight[cacheKey] = (async () => {
       try {
-        let voucherList: ExpenseVoucher[] = [];
+        const voucherList: ExpenseVoucher[] = [];
         let from = 0;
         const PAGE_SIZE = 1000;
         let hasMore = true;
+        let pageInterrupted = false;
+        let exactTotalCount: number | null = null;
 
-        // Paginate across PostgREST 1000-row limit so ALL historical vouchers are loaded
+        // Paginate deterministically across PostgREST 1000-row limit with per-page retries
         while (hasMore) {
-          let vQuery = supabase
-            .from('expense_vouchers')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .range(from, from + PAGE_SIZE - 1);
+          let pageData: ExpenseVoucher[] | null = null;
+          let pageError: any = null;
 
-          if (!isAll) {
-            vQuery = vQuery.or(`branch_id.eq.${cacheKey},branch_id.eq.${code},branch_code.eq.${code}`);
+          for (let attempt = 0; attempt < 3; attempt++) {
+            let vQuery = supabase
+              .from('expense_vouchers')
+              .select('*', from === 0 ? { count: 'exact' } : undefined)
+              .order('created_at', { ascending: false })
+              .order('id', { ascending: false })
+              .range(from, from + PAGE_SIZE - 1);
+
+            if (!isAll) {
+              vQuery = vQuery.or(`branch_id.eq.${cacheKey},branch_id.eq.${code},branch_code.eq.${code}`);
+            }
+
+            const res = await vQuery;
+            if (!res.error) {
+              pageData = (res.data || []) as ExpenseVoucher[];
+              if (from === 0 && typeof res.count === 'number') {
+                exactTotalCount = res.count;
+              }
+              pageError = null;
+              break;
+            }
+            pageError = res.error;
+            if (attempt < 2) {
+              await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+            }
           }
 
-          const { data, error } = await vQuery;
-          if (error || !data || data.length === 0) {
+          if (pageError) {
+            pageInterrupted = true;
+            console.warn(`Voucher pagination interrupted at row ${from}:`, pageError);
+            break;
+          }
+
+          if (!pageData || pageData.length === 0) {
             hasMore = false;
             break;
           }
 
-          voucherList.push(...data);
-          if (data.length < PAGE_SIZE) {
+          voucherList.push(...pageData);
+          if (pageData.length < PAGE_SIZE) {
             hasMore = false;
           } else {
             from += PAGE_SIZE;
           }
         }
 
-        if (voucherList.length > 0) {
+        let finalVouchers = voucherList;
+
+        if (!pageInterrupted && finalVouchers.length > 0) {
+          // Deduplicate by id in case live inserts shifted offsets between pages
+          const seen = new Set<string>();
+          finalVouchers = finalVouchers.filter((v) => {
+            const key = v.id || v.voucher_number;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+
+          // Store complete dataset in IndexedDB (no 500-row truncation) + compact snapshot in localStorage
+          void idbSet(`asopalav_vouchers_${cacheKey}`, finalVouchers);
           try {
-            localStorage.setItem(`asopalav_vouchers_${cacheKey}`, JSON.stringify(voucherList.slice(0, 500)));
+            localStorage.setItem(`asopalav_vouchers_${cacheKey}`, JSON.stringify(finalVouchers.slice(0, 500)));
           } catch {
             // Safe storage quota handling
           }
+        } else if (pageInterrupted) {
+          // Never silently serve truncated 1,000-row subset as complete if a fuller cache exists
+          const cachedInMemory = get().vouchers[cacheKey] || [];
+          const cachedIdb = await idbGet<ExpenseVoucher[]>(`asopalav_vouchers_${cacheKey}`);
+          if (cachedIdb && cachedIdb.length > finalVouchers.length) {
+            finalVouchers = cachedIdb;
+          } else if (cachedInMemory.length > finalVouchers.length) {
+            finalVouchers = cachedInMemory;
+          }
+          showToast({
+            type: 'warning',
+            title: 'Partial Data Loaded',
+            message: `Network interrupted while loading page ${Math.floor(from / PAGE_SIZE) + 1}. Calculations use ${finalVouchers.length.toLocaleString('en-IN')} cached/loaded rows — click Refresh when internet is steady.`,
+          });
         } else {
+          // DB returned 0 rows -> check IndexedDB and localStorage fallback
+          const idbCached = await idbGet<ExpenseVoucher[]>(`asopalav_vouchers_${cacheKey}`);
+          if (Array.isArray(idbCached) && idbCached.length > 0) {
+            finalVouchers = idbCached;
+          } else {
+            const local =
+              localStorage.getItem(`asopalav_vouchers_${cacheKey}`) ||
+              (code !== 'ALL' ? localStorage.getItem(`asopalav_vouchers_${code}`) : null);
+            if (local) {
+              try {
+                const parsed = JSON.parse(local);
+                if (Array.isArray(parsed)) {
+                  finalVouchers = parsed;
+                }
+              } catch {
+                // Ignore JSON error
+              }
+            }
+          }
+        }
+
+        // Only mark TTL fresh if pagination completed without interruption
+        const freshTs = pageInterrupted ? 0 : Date.now();
+        set((state) => ({
+          vouchers: {
+            ...state.vouchers,
+            [cacheKey]: finalVouchers,
+            ...(code !== 'ALL' ? { [code]: finalVouchers, [branchId]: finalVouchers } : {}),
+          },
+          vouchersLastFetched: {
+            ...state.vouchersLastFetched,
+            [cacheKey]: freshTs,
+            ...(code !== 'ALL' ? { [code]: freshTs, [branchId]: freshTs } : {}),
+          },
+          isPartialVouchers: {
+            ...state.isPartialVouchers,
+            [cacheKey]: pageInterrupted,
+          },
+          totalVoucherCounts: {
+            ...state.totalVoucherCounts,
+            [cacheKey]: exactTotalCount ?? finalVouchers.length,
+          },
+        }));
+      } catch (err) {
+        console.warn('Error fetching vouchers, preserving cached vouchers:', err);
+        let fallbackList: ExpenseVoucher[] = get().vouchers[cacheKey] || [];
+        if (fallbackList.length === 0) {
+          const idbCached = await idbGet<ExpenseVoucher[]>(`asopalav_vouchers_${cacheKey}`);
+          if (Array.isArray(idbCached) && idbCached.length > 0) {
+            fallbackList = idbCached;
+          }
+        }
+        if (fallbackList.length === 0 && typeof window !== 'undefined') {
           const local =
             localStorage.getItem(`asopalav_vouchers_${cacheKey}`) ||
             (code !== 'ALL' ? localStorage.getItem(`asopalav_vouchers_${code}`) : null);
@@ -182,34 +295,22 @@ export const useVoucherStore = create<VoucherStoreState>((set, get) => ({
             try {
               const parsed = JSON.parse(local);
               if (Array.isArray(parsed)) {
-                voucherList = parsed;
+                fallbackList = parsed;
               }
             } catch {
               // Ignore JSON error
             }
           }
         }
-
-        set((state) => ({
-          vouchers: {
-            ...state.vouchers,
-            [cacheKey]: voucherList,
-            ...(code !== 'ALL' ? { [code]: voucherList, [branchId]: voucherList } : {}),
-          },
-          vouchersLastFetched: {
-            ...state.vouchersLastFetched,
-            [cacheKey]: Date.now(),
-            ...(code !== 'ALL' ? { [code]: Date.now(), [branchId]: Date.now() } : {}),
-          },
-        }));
-      } catch (err) {
-        console.warn('Error fetching vouchers:', err);
-        const fallbackList: ExpenseVoucher[] = [];
         set((state) => ({
           vouchers: {
             ...state.vouchers,
             [cacheKey]: fallbackList,
             ...(code !== 'ALL' ? { [code]: fallbackList, [branchId]: fallbackList } : {}),
+          },
+          isPartialVouchers: {
+            ...state.isPartialVouchers,
+            [cacheKey]: true,
           },
         }));
       } finally {

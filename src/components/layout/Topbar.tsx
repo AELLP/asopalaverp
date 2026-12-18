@@ -61,9 +61,9 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
   const branchTarget = activeBranch?.branch_id || selectedBranchId || 'Aellp-ASI';
   const targetWallet = wallets[branchTarget] || wallets[normalizeBranchCode(branchTarget)] || wallets['Aellp-ASI'];
 
-  // Live reactive wallet balances from central Zustand store
-  const cashBalance = targetWallet ? Number(targetWallet.cash_balance) : 78630;
-  const upiBalance = targetWallet ? Number(targetWallet.upi_balance) : 208569;
+  // Live reactive wallet balances from central Zustand store (never fabricate phantom balances)
+  const cashBalance = targetWallet ? Number(targetWallet.cash_balance ?? 0) : 0;
+  const upiBalance = targetWallet ? Number(targetWallet.upi_balance ?? 0) : 0;
 
     
   const userFullName = `${user?.first_name || 'Admin'} ${user?.last_name || ''}`.trim();
@@ -81,8 +81,8 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
       ledgerRef.current = ledger;
       const currentWallets = useBranchStore.getState().wallets;
       const w = currentWallets[branchTarget] || currentWallets[normalizeBranchCode(branchTarget)] || currentWallets['Aellp-ASI'];
-      const activeCash = w ? Number(w.cash_balance) : 78630;
-      const activeUpi = w ? Number(w.upi_balance) : 208569;
+      const activeCash = w ? Number(w.cash_balance ?? 0) : 0;
+      const activeUpi = w ? Number(w.upi_balance ?? 0) : 0;
       const summary = calculateDailyTreasuryBalances(ledger, activeCash, activeUpi);
       setTodayTreasurySummary(summary);
     } catch (err) {
@@ -127,13 +127,15 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
   }, []);
 
   const lastRefreshRef = useRef(0);
-  // Live Wallet Balances Sync (Throttled to max once every 3s)
+  const lastLedgerFocusRef = useRef(0);
+  // Live Wallet Balances Sync (Throttled to max once every 3s, non-forced if cached)
   const refreshWallet = useCallback(async () => {
     const now = Date.now();
     if (now - lastRefreshRef.current < 3000) return;
     lastRefreshRef.current = now;
     try {
-      await fetchBranchesAndWallets(true);
+      const hasCachedWallet = Object.keys(useBranchStore.getState().wallets).length > 0;
+      await fetchBranchesAndWallets(!hasCachedWallet);
     } catch {
       // Handled gracefully
     }
@@ -147,15 +149,21 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
     const handleReconcile = () => {
       loadTodayCashFlow();
     };
+    const handleFocusReconcile = () => {
+      const now = Date.now();
+      if (now - lastLedgerFocusRef.current < 30000) return;
+      lastLedgerFocusRef.current = now;
+      loadTodayCashFlow();
+    };
 
     window.addEventListener('asopalav:wallet-updated', handleReconcile);
     window.addEventListener('asopalav:ledger-updated', handleReconcile);
-    window.addEventListener('focus', handleReconcile);
+    window.addEventListener('focus', handleFocusReconcile);
 
     return () => {
       window.removeEventListener('asopalav:wallet-updated', handleReconcile);
       window.removeEventListener('asopalav:ledger-updated', handleReconcile);
-      window.removeEventListener('focus', handleReconcile);
+      window.removeEventListener('focus', handleFocusReconcile);
     };
   }, [selectedBranchId, branchTarget]);
 
@@ -171,6 +179,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
     staff: 'Staff Directory',
     settings: 'Shop Settings',
     audit: 'Activity Log',
+    'voided-archive': 'Deleted & Voided Vault',
     notifications: 'Alerts & Messages',
     profile: 'My Profile',
     search: 'Search Everything',
