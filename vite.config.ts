@@ -15,20 +15,26 @@ function localApiDevPlugin(env: Record<string, string>): Plugin {
           if (req.method !== 'POST') return next();
           try {
             const fullEnv = { ...process.env, ...env };
+            const chunks: Buffer[] = [];
+            for await (const chunk of req) chunks.push(Buffer.from(chunk));
+            const rawBody = Buffer.concat(chunks).toString('utf8');
+            const payload = rawBody ? JSON.parse(rawBody) : {};
             if (options?.requireAuth) {
-              const { extractTokenFromHeaders, verifySessionToken } = await import('./api/_authToken');
-              const token = extractTokenFromHeaders(req.headers as Record<string, string | string[] | undefined>);
-              if (!verifySessionToken(token, fullEnv)) {
+              const { resolveAuthenticatedCaller, DELETE_ALLOWED_ROLES } = await import('./api/r2-presign');
+              const caller = await resolveAuthenticatedCaller(req, fullEnv);
+              if (!caller) {
                 res.statusCode = 401;
                 res.setHeader('Content-Type', 'application/json');
                 res.end(JSON.stringify({ error: 'Unauthorized: Valid signed-in session required.' }));
                 return;
               }
+              if (payload?.action === 'delete' && !DELETE_ALLOWED_ROLES.has(caller.role_code)) {
+                res.statusCode = 403;
+                res.setHeader('Content-Type', 'application/json');
+                res.end(JSON.stringify({ error: 'Forbidden: Only Admin or Store Manager can delete stored media.' }));
+                return;
+              }
             }
-            const chunks: Buffer[] = [];
-            for await (const chunk of req) chunks.push(Buffer.from(chunk));
-            const rawBody = Buffer.concat(chunks).toString('utf8');
-            const payload = rawBody ? JSON.parse(rawBody) : {};
             const { handler } = await importer();
             const result = await handler(payload, fullEnv);
             if (route === '/api/auth-login' && result.status === 200 && result.json?.success && result.json?.token) {

@@ -5843,6 +5843,18 @@ class ERPService {
       if (!payload.lock_pin_hash) delete payload.lock_pin_hash;
     }
 
+    const randomSecretString = (len = 16) => {
+      const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#%';
+      const bytes = new Uint8Array(len);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes, (b) => chars[b % chars.length]).join('');
+    };
+    const randomPinString = () => {
+      const num = new Uint32Array(1);
+      crypto.getRandomValues(num);
+      return String(100000 + (num[0] % 900000));
+    };
+
     const executeUserDbOp = async (dataPayload: any) => {
       if (isEdit) {
         const { error: updateErr, data } = await supabase
@@ -5858,12 +5870,10 @@ class ERPService {
         if (!data || data.length === 0) {
           const insertData = { ...dataPayload };
           if (!insertData.password_hash) {
-            const unguessableSecret = Math.random().toString(36).slice(-8) + Math.random().toString(36).slice(-8);
-            insertData.password_hash = bcrypt.hashSync(unguessableSecret, 10);
+            insertData.password_hash = bcrypt.hashSync(randomSecretString(18), 10);
           }
           if (!insertData.lock_pin_hash) {
-            const unguessablePin = Math.floor(100000 + Math.random() * 900000).toString();
-            insertData.lock_pin_hash = bcrypt.hashSync(unguessablePin, 10);
+            insertData.lock_pin_hash = bcrypt.hashSync(randomPinString(), 10);
           }
           const { error: insertErr } = await supabase.from('app_users').insert([insertData]);
           if (insertErr) throw insertErr;
@@ -5871,12 +5881,10 @@ class ERPService {
       } else {
         const insertData = { ...dataPayload };
         if (!insertData.password_hash) {
-          const unguessableSecret = Math.random().toString(36).slice(-8) + Math.random().toString(36).slice(-8);
-          insertData.password_hash = bcrypt.hashSync(unguessableSecret, 10);
+          insertData.password_hash = bcrypt.hashSync(randomSecretString(18), 10);
         }
         if (!insertData.lock_pin_hash) {
-          const unguessablePin = Math.floor(100000 + Math.random() * 900000).toString();
-          insertData.lock_pin_hash = bcrypt.hashSync(unguessablePin, 10);
+          insertData.lock_pin_hash = bcrypt.hashSync(randomPinString(), 10);
         }
         const { error: insertErr } = await supabase.from('app_users').insert([insertData]);
         if (insertErr) {

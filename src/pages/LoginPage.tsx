@@ -92,68 +92,76 @@ export const LoginPage: React.FC = () => {
     try {
       let rpcNetworkFailure = false;
 
-      // 0. Primary Secure Server-Side Verification (Zero Hash Leakage)
-      // Prefer /api/auth-login first so Vercel/dev issues the signed API session token + HttpOnly cookie,
-      // falling back to PostgreSQL verify_user_credentials RPC when static-only or /api is unavailable.
-      let authResponse: { success: boolean; user?: any; token?: string | null; message?: string } | null = null;
+      // 0. Primary Secure Zero-Trust Supabase Auth Login (Edge Function `erp-auth`)
+      // Issues a genuine Supabase Auth JWT session stamped with `app_metadata` (`erp_user_id`, `role_code`, `assigned_branches`)
+      // so PostgreSQL RLS & RPCs enforce real identity & branch authorization server-side.
+      let authResponse: {
+        success: boolean;
+        user?: any;
+        session?: { access_token: string; refresh_token: string } | null;
+        token?: string | null;
+        message?: string;
+      } | null = null;
 
       try {
-        const apiRes = await withNetworkTimeout(
-          fetch('/api/auth-login', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username: cleanUser, password: cleanPass }),
+        const { data: edgeData, error: edgeErr } = await withNetworkTimeout(
+          supabase.functions.invoke('erp-auth', {
+            body: { action: 'login', username: cleanUser, password: cleanPass },
           }),
-          getAdaptiveTimeoutMs(12000),
-          'Auth Login API'
+          getAdaptiveTimeoutMs(14000),
+          'Auth Edge Function'
         );
-        if (apiRes.ok) {
-          const apiJson = await apiRes.json();
-          if (apiJson && typeof apiJson.success === 'boolean') {
-            authResponse = apiJson;
+
+        if (!edgeErr && edgeData && typeof edgeData.success === 'boolean') {
+          authResponse = edgeData;
+        } else if (edgeErr) {
+          if (isNetworkError(edgeErr)) {
+            rpcNetworkFailure = true;
           }
         }
-      } catch (apiEx) {
-        if (isNetworkError(apiEx)) {
+      } catch (edgeEx) {
+        if (isNetworkError(edgeEx)) {
           rpcNetworkFailure = true;
         }
       }
 
-      if (!authResponse && !isRpcMarkedUnavailable('verify_user_credentials')) {
+      // Secondary fallback via Vercel /api/auth-login proxy (proxies erp-auth & sets HttpOnly R2 cookie)
+      if (!authResponse && !rpcNetworkFailure) {
         try {
-          const { data: rpcAuth, error: rpcAuthErr } = await withNetworkTimeout(
-            Promise.resolve(
-              supabase.rpc('verify_user_credentials', {
-                p_username_or_email: cleanUser,
-                p_plain_password: cleanPass,
-              })
-            ),
+          const apiRes = await withNetworkTimeout(
+            fetch('/api/auth-login', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ username: cleanUser, password: cleanPass }),
+            }),
             getAdaptiveTimeoutMs(12000),
-            'Login RPC'
+            'Auth Login API'
           );
-
-          if (!rpcAuthErr && rpcAuth) {
-            authResponse = rpcAuth;
-            rpcNetworkFailure = false;
-          } else if (rpcAuthErr) {
-            if (isNetworkError(rpcAuthErr)) {
-              rpcNetworkFailure = true;
-            } else if (isSchemaMissingRpcError(rpcAuthErr)) {
-              markRpcUnavailable('verify_user_credentials');
+          if (apiRes.ok) {
+            const apiJson = await apiRes.json();
+            if (apiJson && typeof apiJson.success === 'boolean') {
+              authResponse = apiJson;
             }
           }
-        } catch (rpcEx) {
-          if (isNetworkError(rpcEx)) {
+        } catch (apiEx) {
+          if (isNetworkError(apiEx)) {
             rpcNetworkFailure = true;
-          } else if (isSchemaMissingRpcError(rpcEx)) {
-            markRpcUnavailable('verify_user_credentials');
           }
         }
       }
 
       if (authResponse) {
         if (authResponse.success && authResponse.user) {
+          if (authResponse.session?.access_token && authResponse.session?.refresh_token) {
+            await supabase.auth.setSession({
+              access_token: authResponse.session.access_token,
+              refresh_token: authResponse.session.refresh_token,
+            });
+            try {
+              supabase.realtime.setAuth(authResponse.session.access_token);
+            } catch {}
+          }
           if (typeof window !== 'undefined' && authResponse.token) {
             try { sessionStorage.setItem('asopalav_api_token', authResponse.token); } catch {}
           }

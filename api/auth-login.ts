@@ -9,18 +9,17 @@ function getServerSupabaseEnv(env: Record<string, string | undefined>) {
   return {
     url: (env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, ''),
     key: (
-      env.SUPABASE_SERVICE_ROLE_KEY ||
       env.VITE_SUPABASE_PUBLISHABLE_KEY ||
       env.VITE_SUPABASE_ANON_KEY ||
+      env.SUPABASE_SERVICE_ROLE_KEY ||
       ''
     ).trim(),
   };
 }
 
 /**
- * Server-side authentication endpoint backed by PostgreSQL SECURITY DEFINER RPC `verify_user_credentials`.
- * Verifies credentials without ever selecting or exposing password_hash/lock_pin_hash over REST,
- * and mints an HMAC-signed session token + HttpOnly cookie required by /api/r2-presign.
+ * Proxies login to Supabase Edge Function `erp-auth`, returning both the verified
+ * Supabase Auth JWT session (`access_token` + `refresh_token`) and an HMAC API token.
  */
 export async function processAuthLogin(
   body: AuthLoginPayload,
@@ -42,7 +41,7 @@ export async function processAuthLogin(
   let lastErr: any = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      res = await fetch(`${url}/rest/v1/rpc/verify_user_credentials`, {
+      res = await fetch(`${url}/functions/v1/erp-auth`, {
         method: 'POST',
         headers: {
           apikey: key,
@@ -51,10 +50,11 @@ export async function processAuthLogin(
           Accept: 'application/json',
         },
         body: JSON.stringify({
-          p_username_or_email: cleanUser,
-          p_plain_password: cleanPass,
+          action: 'login',
+          username: cleanUser,
+          password: cleanPass,
         }),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(12000),
       });
       if (res.ok || res.status < 500) break;
     } catch (err) {
@@ -63,27 +63,23 @@ export async function processAuthLogin(
     }
   }
   if (!res) {
-    throw lastErr || new Error('Could not reach authentication database');
+    throw lastErr || new Error('Could not reach authentication server');
   }
 
-  if (!res.ok) {
-    return { status: res.status, json: { success: false, message: 'Authentication server error.' } };
-  }
-
-  const rpcResult = (await res.json()) as { success?: boolean; user?: any; message?: string };
-  if (!rpcResult?.success || !rpcResult?.user) {
+  const edgeJson = (await res.json()) as { success?: boolean; user?: any; session?: any; message?: string };
+  if (!res.ok || !edgeJson?.success || !edgeJson?.user) {
     return {
-      status: 200,
+      status: res.ok ? 200 : res.status,
       json: {
         success: false,
-        message: rpcResult?.message || 'Invalid username or password.',
+        message: edgeJson?.message || 'Invalid username or password.',
       },
     };
   }
 
   const safeUser = {
-    ...rpcResult.user,
-    role_code: rpcResult.user.role_code === 'Showroom_Cashier' ? 'Cashier' : rpcResult.user.role_code,
+    ...edgeJson.user,
+    role_code: edgeJson.user.role_code === 'Showroom_Cashier' ? 'Cashier' : edgeJson.user.role_code,
   };
   const token = issueSessionToken(safeUser, env);
 
@@ -92,6 +88,7 @@ export async function processAuthLogin(
     json: {
       success: true,
       token,
+      session: edgeJson.session || null,
       user: safeUser,
     },
   };

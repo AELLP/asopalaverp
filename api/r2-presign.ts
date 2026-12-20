@@ -158,21 +158,62 @@ export async function processR2Presign(
   return { status: 400, json: { error: 'Invalid action.' } };
 }
 
+export const DELETE_ALLOWED_ROLES = new Set(['Super_Admin', 'Admin', 'Developer', 'Store_Manager']);
+
+export async function resolveAuthenticatedCaller(
+  req: any,
+  env: Record<string, string | undefined>
+): Promise<{ uid: string; role_code: string } | null> {
+  const token = extractTokenFromHeaders(req.headers || {});
+  if (!token) return null;
+
+  // 1. Primary verification: validate live Supabase Auth JWT directly with Supabase Auth
+  const supabaseUrl = (env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supabaseKey = (env.VITE_SUPABASE_PUBLISHABLE_KEY || env.VITE_SUPABASE_ANON_KEY || '').trim();
+  if (supabaseUrl && supabaseKey && token.split('.').length === 3) {
+    try {
+      const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
+        headers: { apikey: supabaseKey, Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (userRes.ok) {
+        const authUser = (await userRes.json()) as any;
+        const erpId = String(authUser?.app_metadata?.erp_user_id || authUser?.id || '');
+        const roleCode = String(authUser?.app_metadata?.role_code || 'Cashier');
+        if (erpId) {
+          return { uid: erpId, role_code: roleCode };
+        }
+      }
+    } catch {}
+  }
+
+  // 2. Fallback: verify HMAC session token signed by /api/auth-login
+  const hmacSession = verifySessionToken(token, env);
+  if (hmacSession) {
+    return { uid: hmacSession.uid, role_code: hmacSession.role_code };
+  }
+
+  return null;
+}
+
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method Not Allowed' });
     return;
   }
 
-  const token = extractTokenFromHeaders(req.headers || {});
-  const session = verifySessionToken(token, process.env);
-  if (!session) {
+  const caller = await resolveAuthenticatedCaller(req, process.env);
+  if (!caller) {
     res.status(401).json({ error: 'Unauthorized: Valid signed-in session required.' });
     return;
   }
 
   try {
     const body: R2PresignPayload = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+    if (body?.action === 'delete' && !DELETE_ALLOWED_ROLES.has(caller.role_code)) {
+      res.status(403).json({ error: 'Forbidden: Only Admin or Store Manager can delete stored media.' });
+      return;
+    }
     const result = await processR2Presign(body, process.env);
     res.status(result.status).json(result.json);
   } catch (err: any) {

@@ -261,6 +261,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
         localStorage.removeItem(PIN_STORAGE_KEY);
         try { sessionStorage.removeItem('asopalav_api_token'); } catch {}
       }
+      try { void supabase.auth.signOut({ scope: 'local' }); } catch {}
       useUIStore.getState().setActivePage('dashboard', false);
       set({
         user: null,
@@ -351,28 +352,42 @@ export const useAuthStore = create<AuthState>((set, get) => {
         return true;
       }
 
-      // 2. Verify PIN strictly server-side via SECURITY DEFINER RPC (zero hash exposure)
+      // 2. Verify PIN strictly via Supabase Edge Function (`erp-auth`) so a real JWT session is issued for the user
       const targetId = target?.id || user?.id || null;
       if (targetId) {
         try {
-          const { data: rpcRes, error: rpcErr } = await supabase.rpc('verify_lock_pin', {
-            p_user_id: targetId,
-            p_pin: pin,
-          });
-          if (!rpcErr && rpcRes?.success) {
-            const unlockedUser = rpcRes.user || target || user;
-            if (unlockedUser) {
-              set({ user: unlockedUser, isLocked: false });
-              await get().loadPermissions(unlockedUser.role_code);
-            } else {
-              set({ isLocked: false });
-            }
-            showToast({
-              type: 'success',
-              title: 'Counter Unlocked',
-              message: `Unlocked by ${unlockedUser?.first_name || 'Cashier'}.`,
+          let { data: { session: activeSession } } = await supabase.auth.getSession();
+          if (!activeSession?.access_token) {
+            const refreshed = await supabase.auth.refreshSession();
+            activeSession = refreshed.data?.session || null;
+          }
+          if (activeSession?.access_token) {
+            const { data: edgeRes, error: edgeErr } = await supabase.functions.invoke('erp-auth', {
+              body: { action: 'pin', user_id: targetId, pin },
+              headers: { Authorization: `Bearer ${activeSession.access_token}` },
             });
-            return true;
+            if (!edgeErr && edgeRes?.success) {
+              if (edgeRes.session?.access_token && edgeRes.session?.refresh_token) {
+                await supabase.auth.setSession({
+                  access_token: edgeRes.session.access_token,
+                  refresh_token: edgeRes.session.refresh_token,
+                });
+                try { supabase.realtime.setAuth(edgeRes.session.access_token); } catch {}
+              }
+              const unlockedUser = edgeRes.user || target || user;
+              if (unlockedUser) {
+                set({ user: unlockedUser, isLocked: false });
+                await get().loadPermissions(unlockedUser.role_code);
+              } else {
+                set({ isLocked: false });
+              }
+              showToast({
+                type: 'success',
+                title: 'Counter Unlocked',
+                message: `Unlocked by ${unlockedUser?.first_name || 'Cashier'}.`,
+              });
+              return true;
+            }
           }
         } catch (err) {
           console.warn('Server PIN verification check notice:', err);
@@ -435,13 +450,27 @@ export const useAuthStore = create<AuthState>((set, get) => {
       }
 
       try {
-        const { data: rpcRes, error: rpcErr } = await supabase.rpc('verify_lock_pin', {
-          p_user_id: targetUserId || null,
-          p_pin: pin,
-        });
-        if (!rpcErr && rpcRes?.success && rpcRes?.user) {
-          await applySwitchedUser(rpcRes.user as CashierProfile);
-          return true;
+        let { data: { session: activeSession } } = await supabase.auth.getSession();
+        if (!activeSession?.access_token) {
+          const refreshed = await supabase.auth.refreshSession();
+          activeSession = refreshed.data?.session || null;
+        }
+        if (activeSession?.access_token) {
+          const { data: edgeRes, error: edgeErr } = await supabase.functions.invoke('erp-auth', {
+            body: { action: 'pin', user_id: targetUserId || null, pin },
+            headers: { Authorization: `Bearer ${activeSession.access_token}` },
+          });
+          if (!edgeErr && edgeRes?.success && edgeRes?.user) {
+            if (edgeRes.session?.access_token && edgeRes.session?.refresh_token) {
+              await supabase.auth.setSession({
+                access_token: edgeRes.session.access_token,
+                refresh_token: edgeRes.session.refresh_token,
+              });
+              try { supabase.realtime.setAuth(edgeRes.session.access_token); } catch {}
+            }
+            await applySwitchedUser(edgeRes.user as CashierProfile);
+            return true;
+          }
         }
       } catch (err) {
         console.warn('Quick switch server PIN check notice:', err);
@@ -471,7 +500,15 @@ export const useAuthStore = create<AuthState>((set, get) => {
       // M-9: Also sync to Supabase so PIN persists across devices and cache clears
       (async () => {
         try {
-          await supabase.from('app_users').update({ lock_pin_hash: hashedPin }).eq('id', userId);
+          const { data: rpcPin, error: rpcPinErr } = await supabase.rpc('change_user_security_credentials_atomic', {
+            p_user_id: userId,
+            p_current_password: null,
+            p_new_password_hash: null,
+            p_new_pin_hash: hashedPin,
+          });
+          if (rpcPinErr || !rpcPin?.success) {
+            await supabase.from('app_users').update({ lock_pin_hash: hashedPin }).eq('id', userId);
+          }
         } catch (e) {
           console.warn('[PIN] Could not sync PIN to Supabase — stored locally only:', e);
         }
@@ -565,6 +602,17 @@ export const useAuthStore = create<AuthState>((set, get) => {
       if (!user?.id) return; // No session to verify
 
       try {
+        // Ensure browser holds an active Supabase Auth JWT session (enforced by zero-trust RLS)
+        let { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) {
+          const refreshed = await supabase.auth.refreshSession();
+          session = refreshed.data?.session || null;
+        }
+        if (!session?.access_token && (typeof navigator === 'undefined' || navigator.onLine)) {
+          get().logout('Security session upgrade required. Please sign in once to continue.');
+          return;
+        }
+
         const { data: dbUser, error } = await supabase
           .from('app_users')
           .select('role_code, is_active, assigned_branches')

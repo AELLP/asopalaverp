@@ -10,6 +10,7 @@
 
 import { getStoredCloudConfig } from '@/store/cloudConfigStore';
 import { fetchWithTimeoutAndRetry, getAdaptiveTimeoutMs, isSlowConnection } from '@/lib/networkResilience';
+import { supabase } from '@/lib/supabase';
 
 // Safe public configuration retrieval (secrets live strictly on server)
 export const getR2Config = () => {
@@ -130,10 +131,14 @@ export async function uploadToR2(
     fileExt = fileName ? fileName.split('.').pop() || 'webp' : 'webp';
   }
 
-  // 1. Request short-lived server-signed PUT URL (requires authenticated session token/cookie)
-  const apiToken = typeof window !== 'undefined' ? sessionStorage.getItem('asopalav_api_token') : null;
+  // 1. Request short-lived server-signed PUT URL (requires authenticated Supabase Auth JWT or signed session token)
+  let bearerToken = typeof window !== 'undefined' ? sessionStorage.getItem('asopalav_api_token') : null;
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session?.access_token) bearerToken = session.access_token;
+  } catch {}
   const authHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (apiToken) authHeaders.Authorization = `Bearer ${apiToken}`;
+  if (bearerToken) authHeaders.Authorization = `Bearer ${bearerToken}`;
 
   const presignRes = await fetchWithTimeoutAndRetry(
     '/api/r2-presign',
@@ -208,9 +213,13 @@ export async function deleteFromR2(urlOrKey: string): Promise<boolean> {
   }
 
   try {
-    const apiToken = typeof window !== 'undefined' ? sessionStorage.getItem('asopalav_api_token') : null;
+    let bearerToken = typeof window !== 'undefined' ? sessionStorage.getItem('asopalav_api_token') : null;
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.access_token) bearerToken = session.access_token;
+    } catch {}
     const authHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (apiToken) authHeaders.Authorization = `Bearer ${apiToken}`;
+    if (bearerToken) authHeaders.Authorization = `Bearer ${bearerToken}`;
 
     const res = await fetchWithTimeoutAndRetry(
       '/api/r2-presign',
