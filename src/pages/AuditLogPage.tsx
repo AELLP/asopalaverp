@@ -8,6 +8,7 @@ import { AccessDeniedView } from '@/components/common/AccessDeniedView';
 import { MetricCard } from '@/components/ui/MetricCard';
 import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { StudioSelect } from '@/components/ui/StudioSelect';
 import { showToast } from '@/components/ui/ToastContainer';
 import { formatINR, cn, triggerHaptic, formatDate, normalizeDateToYMD } from '@/lib/utils';
 import { matchesSmartSearch } from '@/lib/smartSearch';
@@ -421,58 +422,67 @@ export const AuditLogPage: React.FC = () => {
 
             {/* Action Category Filter */}
             <div className="md:col-span-3">
-              <select
+              <StudioSelect
+                size="md"
+                fullWidth
                 value={categoryFilter}
-                onChange={(e) => {
-                  setCategoryFilter(e.target.value as ActionCategory);
+                onChange={(val) => {
+                  setCategoryFilter(val as ActionCategory);
                   setCurrentPage(1);
                 }}
-                className="w-full h-9 px-3 rounded-[6px] bg-slate-50 dark:bg-[#141414] border border-slate-200 dark:border-[#282828] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#3ecf8e] cursor-pointer"
-              >
-                <option value="ALL">All Event Categories</option>
-                <option value="VOUCHER">Expense Bills (Create/Edit/Void)</option>
-                <option value="CASH">Cash &amp; Float Movements</option>
-                <option value="ADVANCE">Staff Salary Advances</option>
-                <option value="AUTH">Authentication &amp; Logins</option>
-                <option value="SETTINGS">Shop Master Settings</option>
-              </select>
+                options={[
+                  { value: 'ALL', label: 'All Event Categories' },
+                  { value: 'VOUCHER', label: 'Expense Bills (Create/Edit/Void)' },
+                  { value: 'CASH', label: 'Cash & Float Movements' },
+                  { value: 'ADVANCE', label: 'Staff Salary Advances' },
+                  { value: 'AUTH', label: 'Authentication & Logins' },
+                  { value: 'SETTINGS', label: 'Shop Master Settings' },
+                ]}
+                ariaLabel="Filter by event category"
+              />
             </div>
 
             {/* Role Filter */}
             <div className="md:col-span-2">
-              <select
+              <StudioSelect
+                size="md"
+                fullWidth
                 value={roleFilter}
-                onChange={(e) => {
-                  setRoleFilter(e.target.value);
+                onChange={(val) => {
+                  setRoleFilter(val);
                   setCurrentPage(1);
                 }}
-                className="w-full h-9 px-3 rounded-[6px] bg-slate-50 dark:bg-[#141414] border border-slate-200 dark:border-[#282828] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#3ecf8e] cursor-pointer"
-              >
-                <option value="ALL">All Roles</option>
-                <option value="Super_Admin">Super Admin</option>
-                <option value="Store_Manager">Store Manager</option>
-                <option value="Cashier">Cashier</option>
-                <option value="Auditor">Auditor</option>
-                <option value="Developer">Developer</option>
-              </select>
+                options={[
+                  { value: 'ALL', label: 'All Roles' },
+                  { value: 'Super_Admin', label: 'Super Admin' },
+                  { value: 'Store_Manager', label: 'Store Manager' },
+                  { value: 'Cashier', label: 'Cashier' },
+                  { value: 'Auditor', label: 'Auditor' },
+                  { value: 'Developer', label: 'Developer' },
+                ]}
+                ariaLabel="Filter by role"
+              />
             </div>
 
             {/* Date Preset Filter + Columns Toggle */}
             <div className="md:col-span-2 flex items-center gap-2">
-              <select
+              <StudioSelect
+                size="md"
+                fullWidth
                 value={datePreset}
-                onChange={(e) => {
-                  setDatePreset(e.target.value as DateFilterPreset);
+                onChange={(val) => {
+                  setDatePreset(val as DateFilterPreset);
                   setCurrentPage(1);
                 }}
-                className="w-full h-9 px-3 rounded-[6px] bg-slate-50 dark:bg-[#141414] border border-slate-200 dark:border-[#282828] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#3ecf8e] cursor-pointer"
-              >
-                <option value="all">All Time</option>
-                <option value="today">Today's Shift</option>
-                <option value="yesterday">Yesterday</option>
-                <option value="7days">Last 7 Days</option>
-                <option value="30days">This Month</option>
-              </select>
+                options={[
+                  { value: 'all', label: 'All Time' },
+                  { value: 'today', label: "Today's Shift" },
+                  { value: 'yesterday', label: 'Yesterday' },
+                  { value: '7days', label: 'Last 7 Days' },
+                  { value: '30days', label: 'This Month' },
+                ]}
+                ariaLabel="Filter by date range"
+              />
 
               <div className="relative shrink-0">
                 <button
@@ -771,20 +781,20 @@ export const AuditLogPage: React.FC = () => {
                 <strong>{filteredLogs.length}</strong> records
               </span>
 
-              <div className="flex items-center gap-1 ml-2">
+              <div className="flex items-center gap-1.5 ml-2">
                 <span>Rows:</span>
-                <select
+                <StudioSelect
+                  size="xs"
+                  placement="top"
+                  mono
                   value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
+                  onChange={(val) => {
+                    setPageSize(Number(val));
                     setCurrentPage(1);
                   }}
-                  className="h-7 px-1.5 rounded-[4px] border border-slate-200 dark:border-[#2e2e2e] bg-white dark:bg-[#1a1a1a] text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:border-[#3ecf8e] cursor-pointer"
-                >
-                  <option value={25}>25</option>
-                  <option value={50}>50</option>
-                  <option value={100}>100</option>
-                </select>
+                  options={[25, 50, 100].map((n) => ({ value: n, label: String(n) }))}
+                  ariaLabel="Select rows per page"
+                />
               </div>
             </div>
 

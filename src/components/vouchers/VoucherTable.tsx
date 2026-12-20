@@ -4,6 +4,7 @@ import { useUIStore } from '@/store/uiStore';
 import { useAuthStore, isPrivilegedAdminRole } from '@/store/authStore';
 import { formatINR, formatDate, formatVoucherNumber, cn, triggerHaptic, normalizeDateToYMD } from '@/lib/utils';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
+import { StudioSelect } from '@/components/ui/StudioSelect';
 import { getParentCategory, getParentDepartment, normalizeCostCenterName } from '@/lib/hierarchyConfig';
 import { matchesSmartSearch } from '@/lib/smartSearch';
 import {
@@ -1126,28 +1127,21 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
             })}
           </div>
 
-          {/* Part-Load Rows Select Dropdown (Image 1 ergonomics: 10, 15, 25, 50, 100) */}
+          {/* Part-Load Rows Select Dropdown */}
           <div className="flex items-center gap-1.5 font-mono text-xs text-slate-600 dark:text-[#888]">
             <span className="text-[11px] font-sans">Rows:</span>
-            <div className="relative inline-flex items-center">
-              <select
-                value={pageSize}
-                onChange={(e) => {
-                  triggerHaptic('light');
-                  setPageSize(Number(e.target.value));
-                  setCurrentPage(1);
-                }}
-                className="appearance-none h-7 pl-2.5 pr-6 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] bg-white dark:bg-[#18181a] text-slate-900 dark:text-white font-mono text-xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#3ecf8e] shadow-2xs"
-                title="Select rows per page"
-              >
-                <option value={10}>10</option>
-                <option value={15}>15</option>
-                <option value={25}>25</option>
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-              </select>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400 dark:text-[#888] absolute right-1.5 pointer-events-none" />
-            </div>
+            <StudioSelect
+              size="xs"
+              mono
+              value={pageSize}
+              onChange={(val) => {
+                setPageSize(Number(val));
+                setCurrentPage(1);
+              }}
+              options={[10, 15, 25, 50, 100].map((n) => ({ value: n, label: String(n) }))}
+              ariaLabel="Select rows per page"
+              title="Select rows per page"
+            />
           </div>
         </div>
 
@@ -2263,25 +2257,19 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
 
               <div className="flex items-center gap-1.5 font-mono text-xs text-slate-600 dark:text-[#888]">
                 <span className="text-[11px] font-sans">Rows:</span>
-                <div className="relative inline-flex items-center">
-                  <select
-                    value={pageSize}
-                    onChange={(e) => {
-                      triggerHaptic('light');
-                      setPageSize(Number(e.target.value));
-                      setCurrentPage(1);
-                    }}
-                    className="appearance-none h-7 pl-2.5 pr-6 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] bg-white dark:bg-[#18181a] text-slate-900 dark:text-white font-mono text-xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#3ecf8e] shadow-2xs"
-                    title="Select rows per page"
-                  >
-                    <option value={10}>10</option>
-                    <option value={15}>15</option>
-                    <option value={25}>25</option>
-                    <option value={50}>50</option>
-                    <option value={100}>100</option>
-                  </select>
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 dark:text-[#888] absolute right-1.5 pointer-events-none" />
-                </div>
+                <StudioSelect
+                  size="xs"
+                  placement="top"
+                  mono
+                  value={pageSize}
+                  onChange={(val) => {
+                    setPageSize(Number(val));
+                    setCurrentPage(1);
+                  }}
+                  options={[10, 15, 25, 50, 100].map((n) => ({ value: n, label: String(n) }))}
+                  ariaLabel="Select rows per page"
+                  title="Select rows per page"
+                />
               </div>
             </div>
 

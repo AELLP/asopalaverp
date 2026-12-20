@@ -5,6 +5,7 @@ export * from './MetricCard';
 export * from './DatePicker';
 export * from './DateRangePicker';
 export * from './SearchableSelect';
+export * from './StudioSelect';
 export * from './SlideOverDrawer';
 export * from './AnimatedCounter';
 export * from './ImageLightbox';

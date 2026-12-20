@@ -9,6 +9,7 @@ import { formatINR, formatDate, formatVoucherNumber, cn, triggerHaptic } from '@
 import { matchesSmartSearch } from '@/lib/smartSearch';
 import { AccessDeniedView } from '@/components/common/AccessDeniedView';
 import { MetricCard } from '@/components/ui/MetricCard';
+import { StudioSelect } from '@/components/ui/StudioSelect';
 import { showToast } from '@/components/ui/ToastContainer';
 import {
   ArchiveX,
@@ -284,22 +285,20 @@ export const VoidedArchivePage: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex items-center">
-              <Building2 className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
-              <select
-                value={branchFilter}
-                onChange={(e) => setBranchFilter(e.target.value)}
-                aria-label="Filter by branch"
-                className="h-8 pl-8 pr-7 rounded-[6px] bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#282828] text-xs text-slate-800 dark:text-zinc-200 focus:outline-none focus:border-[#3ecf8e]"
-              >
-                <option value="ALL">All Showrooms</option>
-                {branches.map((b) => (
-                  <option key={b.branch_id} value={b.branch_id}>
-                    {b.short_name || b.branch_name} ({b.branch_code})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <StudioSelect
+              size="sm"
+              icon={<Building2 className="w-3.5 h-3.5" />}
+              value={branchFilter}
+              onChange={setBranchFilter}
+              options={[
+                { value: 'ALL', label: 'All Showrooms' },
+                ...branches.map((b) => ({
+                  value: b.branch_id,
+                  label: `${b.short_name || b.branch_name} (${b.branch_code})`,
+                })),
+              ]}
+              ariaLabel="Filter by branch"
+            />
 
             <div className="relative flex items-center min-w-[220px]">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />

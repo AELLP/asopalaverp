@@ -6,6 +6,7 @@ import { matchesSmartSearch } from '@/lib/smartSearch';
 import { showToast } from '@/components/ui/ToastContainer';
 import { DateRangePicker } from '@/components/ui/DateRangePicker';
 import { EmptyState } from '@/components/ui/EmptyState';
+import { StudioSelect } from '@/components/ui/StudioSelect';
 import {
   Layers,
   Search,
@@ -975,22 +976,20 @@ export const TreasuryPassbookTable: React.FC<TreasuryPassbookTableProps> = ({
             <strong>{filteredEntries.length}</strong> records
           </span>
 
-          <div className="flex items-center gap-1 ml-2">
+          <div className="flex items-center gap-1.5 ml-2">
             <span>Rows:</span>
-            <select
+            <StudioSelect
+              size="xs"
+              placement="top"
+              mono
               value={pageSize}
-              onChange={(e) => {
-                setPageSize(Number(e.target.value));
+              onChange={(val) => {
+                setPageSize(Number(val));
                 setCurrentPage(1);
               }}
-              className="h-7 px-1.5 rounded-[4px] border border-slate-200 dark:border-[#2e2e2e] bg-white dark:bg-[#1a1a1a] text-slate-900 dark:text-white font-mono text-xs focus:outline-none focus:border-[#3ecf8e] cursor-pointer"
-            >
-              <option value={15}>15</option>
-              <option value={25}>25</option>
-              <option value={50}>50</option>
-              <option value={100}>100</option>
-              <option value={250}>250</option>
-            </select>
+              options={[15, 25, 50, 100, 250].map((n) => ({ value: n, label: String(n) }))}
+              ariaLabel="Select rows per page"
+            />
           </div>
         </div>
 

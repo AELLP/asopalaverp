@@ -28,6 +28,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { useVouchers } from '@/hooks/useVouchers';
+import { StudioSelect } from '@/components/ui/StudioSelect';
 import { useBranchStore } from '@/store/branchStore';
 import { useUIStore } from '@/store/uiStore';
 import { erpService, ExactFinancialSummary } from '@/lib/erpService';
@@ -734,24 +735,23 @@ export const MoneyTrail: React.FC = () => {
       <div className="bg-white/60 dark:bg-[#181818]/60 border-b border-slate-200/60 dark:border-[#202020] px-4 sm:px-6 py-2.5">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2.5 flex-wrap">
-            <div className="flex items-center gap-1.5">
-              <Building2 className="w-3.5 h-3.5 text-slate-400" />
-              <select
-                value={selectedBranchFilter}
-                onChange={(e) => {
-                  setSelectedBranchFilter(e.target.value);
-                  setLedgerPage(1);
-                }}
-                className="bg-slate-100 dark:bg-[#202020] border border-slate-200 dark:border-[#2a2a2a] rounded-[6px] px-2.5 py-2 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-800 dark:text-[#E0E0E0] font-medium outline-hidden focus:border-[#3ecf8e]"
-              >
-                <option value="ALL">All Showrooms</option>
-                {branches.map((b) => (
-                  <option key={b.branch_id} value={b.branch_id}>
-                    {b.branch_name} ({b.branch_code})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <StudioSelect
+              size="sm"
+              icon={<Building2 className="w-3.5 h-3.5" />}
+              value={selectedBranchFilter}
+              onChange={(val) => {
+                setSelectedBranchFilter(val);
+                setLedgerPage(1);
+              }}
+              options={[
+                { value: 'ALL', label: 'All Showrooms' },
+                ...branches.map((b) => ({
+                  value: b.branch_id,
+                  label: `${b.branch_name} (${b.branch_code})`,
+                })),
+              ]}
+              ariaLabel="Filter by showroom"
+            />
 
             <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#202020] p-0.5 rounded-[6px] border border-slate-200 dark:border-[#2a2a2a] overflow-x-auto no-scrollbar max-w-full">
               {(['today', 'this_week', 'this_month', 'last_month', 'all'] as TimeRangePreset[]).map((t) => (
@@ -773,18 +773,20 @@ export const MoneyTrail: React.FC = () => {
               ))}
             </div>
 
-            <select
+            <StudioSelect
+              size="sm"
               value={channelFilter}
-              onChange={(e) => {
-                setChannelFilter(e.target.value as any);
+              onChange={(val) => {
+                setChannelFilter(val as any);
                 setLedgerPage(1);
               }}
-              className="bg-slate-100 dark:bg-[#202020] border border-slate-200 dark:border-[#2a2a2a] rounded-[6px] px-2.5 py-2 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-800 dark:text-[#E0E0E0] font-medium outline-hidden"
-            >
-              <option value="ALL">Cash + UPI</option>
-              <option value="Physical_Cash">Cash Only</option>
-              <option value="Online_UPI">UPI Only</option>
-            </select>
+              options={[
+                { value: 'ALL', label: 'Cash + UPI' },
+                { value: 'Physical_Cash', label: 'Cash Only' },
+                { value: 'Online_UPI', label: 'UPI Only' },
+              ]}
+              ariaLabel="Filter by payment channel"
+            />
           </div>
 
           <div className="relative w-full sm:w-auto sm:min-w-[240px]">

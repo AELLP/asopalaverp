@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { cn, formatINR, triggerHaptic } from '@/lib/utils';
 import { showToast } from '@/components/ui/ToastContainer';
+import { StudioSelect } from '@/components/ui/StudioSelect';
 import { matchesSmartSearch } from '@/lib/smartSearch';
 
 export interface SmartColumn<T> {
@@ -571,20 +572,18 @@ export function SmartTable<T>({
 
           <div className="flex items-center gap-1.5">
             <span>Rows:</span>
-            <select
+            <StudioSelect
+              size="xs"
+              placement="top"
+              mono
               value={pageSize}
-              onChange={(e) => {
-                setPageSize(Number(e.target.value));
+              onChange={(val) => {
+                setPageSize(Number(val));
                 setCurrentPage(1);
               }}
-              className="bg-white dark:bg-[#222226] border border-slate-200 dark:border-[#303036] rounded px-1.5 py-0.5 text-xs font-mono text-slate-800 dark:text-white"
-            >
-              <option value={10}>10</option>
-              <option value={15}>15</option>
-              <option value={25}>25</option>
-              <option value={50}>50</option>
-              <option value={100}>100</option>
-            </select>
+              options={[10, 15, 25, 50, 100].map((n) => ({ value: n, label: String(n) }))}
+              ariaLabel="Select rows per page"
+            />
           </div>
         </div>
 
