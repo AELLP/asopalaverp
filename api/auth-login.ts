@@ -1,4 +1,4 @@
-import { issueSessionToken } from './_authToken';
+import { issueSessionToken } from './_authToken.js';
 
 export interface AuthLoginPayload {
   username: string;

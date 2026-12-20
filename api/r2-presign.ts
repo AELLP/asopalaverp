@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { extractTokenFromHeaders, verifySessionToken } from './_authToken';
+import { extractTokenFromHeaders, verifySessionToken } from './_authToken.js';
 
 export interface R2PresignPayload {
   action: 'put' | 'delete';
