@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { format, startOfMonth } from 'date-fns';
 import { useUIStore } from '@/store/uiStore';
-import { useAuthStore } from '@/store/authStore';
+import { useAuthStore, isPrivilegedAdminRole } from '@/store/authStore';
 import { useBranchStore } from '@/store/branchStore';
 import { useVoucherStore } from '@/store/voucherStore';
 import { useVouchers } from '@/hooks/useVouchers';
@@ -21,9 +21,13 @@ import { MetricCard } from '@/components/ui/MetricCard';
 
 export const AllExpensesPage: React.FC = () => {
   const { setActivePage } = useUIStore();
-  const { user, can } = useAuthStore();
-  const { selectedBranchId, getActiveBranch } = useBranchStore();
+  const { user, can, getAllowedBranches } = useAuthStore();
+  const { branches, selectedBranchId, setSelectedBranchId, getActiveBranch } = useBranchStore();
   const { vouchers, categories, departments, loading, refresh } = useVouchers();
+
+  const canViewAllBranches = isPrivilegedAdminRole(user?.role_code) || can('can_view_all_branches');
+  const allowedBranches = getAllowedBranches(branches);
+  const canSwitchBranch = canViewAllBranches || allowedBranches.length > 1;
 
   // Role detection: Cashier vs Executive/Admin
   const isCashier = user?.role_code === 'Cashier' || user?.role_code?.toLowerCase() === 'cashier';
@@ -159,11 +163,27 @@ export const AllExpensesPage: React.FC = () => {
       <div className="px-4 lg:px-6 py-4 space-y-4 flex-1 w-full">
         {/* Active Showroom Floor */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-500 dark:text-[#8E8E93]">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span>Showroom:</span>
-            <span className="px-2 py-0.5 rounded-[4px] bg-white dark:bg-[#202024] text-slate-900 dark:text-white border border-slate-200 dark:border-[#2e2e32] font-semibold text-[11px]">
-              {showroomTitle} ({showroomCode})
-            </span>
+            {canSwitchBranch ? (
+              <select
+                aria-label="Select Showroom"
+                value={selectedBranchId}
+                onChange={(e) => setSelectedBranchId(e.target.value)}
+                className="h-9 sm:h-7 px-2.5 rounded-[6px] bg-white dark:bg-[#202024] text-slate-900 dark:text-white border border-slate-200 dark:border-[#2e2e32] font-semibold text-xs sm:text-[11px] focus:outline-none focus:border-[#3ecf8e] cursor-pointer"
+              >
+                {canViewAllBranches && <option value="ALL">All Showrooms (ALL)</option>}
+                {allowedBranches.map((b) => (
+                  <option key={b.branch_id} value={b.branch_id}>
+                    {b.branch_name} ({b.branch_code})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="px-2 py-0.5 rounded-[4px] bg-white dark:bg-[#202024] text-slate-900 dark:text-white border border-slate-200 dark:border-[#2e2e32] font-semibold text-[11px]">
+                {showroomTitle} ({showroomCode})
+              </span>
+            )}
             {isPartialData && (
               <span className="px-2 py-0.5 rounded-[4px] bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30 text-[10px]">
                 Partial cache active — click Refresh to sync all rows
@@ -256,6 +276,7 @@ export const AllExpensesPage: React.FC = () => {
           categories={categories}
           departments={departments}
           hideTelemetry={isCashier}
+          hideQuickActions={true}
           startDate={dateRange.startDate}
           endDate={dateRange.endDate}
           onDateRangeChange={(range) => {

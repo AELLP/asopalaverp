@@ -35,6 +35,13 @@ export const AnimatedCounter: React.FC<AnimatedCounterProps> = ({
       return;
     }
 
+    // Never flash misleading intermediate numbers (e.g. ₹0 -> ₹79,274 -> ₹1,00,000) on initial data hydration
+    if (startVal === 0 || duration <= 0) {
+      prevValueRef.current = endVal;
+      setDisplayValue(endVal);
+      return;
+    }
+
     const startTime = performance.now();
     const durationMs = duration * 1000;
 

@@ -203,8 +203,77 @@ export const DailyCashDrawerStatement: React.FC<DailyCashDrawerStatementProps> =
             </div>
           )}
 
-          {/* Day-by-Day Statement Table */}
-          <div className="overflow-x-auto rounded-[8px] border border-slate-200/80 dark:border-[#2a2a30]">
+          {/* Mobile Day-by-Day Card Feed (< md) */}
+          <div className="md:hidden space-y-2.5">
+            {dailySummary.days.map((day) => {
+              const isSelected = selectedDate === day.date;
+              const isToday = day.date === format(new Date(), 'yyyy-MM-dd');
+              return (
+                <div
+                  key={`m-${day.date}`}
+                  className={cn(
+                    'p-3 rounded-[8px] border space-y-2.5 transition-colors',
+                    isSelected
+                      ? 'bg-emerald-50/60 dark:bg-emerald-500/10 border-[#3ecf8e]/40'
+                      : 'bg-slate-50/70 dark:bg-[#19191d] border-slate-200/80 dark:border-[#2a2a30]'
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/70 dark:border-[#26262c]">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-sans font-semibold text-slate-900 dark:text-white truncate">
+                        {day.displayDate}
+                      </span>
+                      {isToday && (
+                        <span className="text-[9px] px-1.5 py-0.5 rounded-[4px] bg-[#3ecf8e]/15 text-[#3ecf8e] font-sans font-semibold shrink-0">
+                          Today
+                        </span>
+                      )}
+                    </div>
+                    {onSelectDate && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectDate(isSelected ? null : day.date)}
+                        className={cn(
+                          'min-h-[36px] px-2.5 py-1 rounded-[6px] text-[11px] font-sans font-medium transition-colors cursor-pointer shrink-0',
+                          isSelected
+                            ? 'bg-emerald-600 text-white dark:bg-emerald-500'
+                            : 'border border-slate-200 dark:border-[#2e2e2e] bg-white dark:bg-[#202024] text-slate-700 dark:text-zinc-300'
+                        )}
+                      >
+                        {isSelected ? 'Filtered' : 'Filter Day'}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                    <div className="flex flex-col">
+                      <span className="text-[10px] font-sans text-slate-500 dark:text-[#8E8E93]">Opening</span>
+                      <span className="text-slate-700 dark:text-zinc-300 tabular-nums">{formatINR(day.opening)}</span>
+                    </div>
+                    <div className="flex flex-col text-right">
+                      <span className="text-[10px] font-sans text-slate-500 dark:text-[#8E8E93]">Closing</span>
+                      <span className="font-semibold text-slate-900 dark:text-white tabular-nums">{formatINR(day.closing)}</span>
+                    </div>
+                    <div className="flex flex-col">
+                      <span className="text-[10px] font-sans text-slate-500 dark:text-[#8E8E93]">Inflow</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-medium tabular-nums">
+                        {day.inflow > 0 ? `+${formatINR(day.inflow)}` : '—'}
+                      </span>
+                    </div>
+                    <div className="flex flex-col text-right">
+                      <span className="text-[10px] font-sans text-slate-500 dark:text-[#8E8E93]">Outflow</span>
+                      <span className="text-rose-500 dark:text-rose-400 font-medium tabular-nums">
+                        {day.outflow > 0 ? `-${formatINR(day.outflow)}` : '—'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Day-by-Day Statement Table (md+) */}
+          <div className="hidden md:block overflow-x-auto rounded-[8px] border border-slate-200/80 dark:border-[#2a2a30]">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50 dark:bg-[#1a1a1e] border-b border-slate-200/80 dark:border-[#2a2a30] text-slate-500 dark:text-[#8E8E93] font-medium">

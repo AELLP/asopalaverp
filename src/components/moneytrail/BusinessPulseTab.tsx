@@ -304,6 +304,51 @@ export const BusinessPulseTab: React.FC<BusinessPulseTabProps> = ({
             searchText={(r) => `${r.name} ${r.parent}`}
             defaultPageSize={10}
             exportFilename="asopalav_month_over_month.csv"
+            mobileCardRender={(r) => (
+              <div className="p-3 rounded-[8px] border border-slate-200 dark:border-[#242428] bg-slate-50/70 dark:bg-[#19191d] space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-xs text-slate-900 dark:text-white truncate">{r.name}</div>
+                    <div className="text-[10px] text-slate-400 truncate">{r.parent}</div>
+                  </div>
+                  <span
+                    className={cn(
+                      'px-2 py-0.5 rounded-[4px] font-mono text-[10px] font-bold shrink-0 tabular-nums',
+                      r.diff > 0
+                        ? 'bg-rose-500/10 text-rose-500'
+                        : r.diff < 0
+                        ? 'bg-[#3ecf8e]/10 text-[#3ecf8e]'
+                        : 'bg-slate-200/60 dark:bg-[#242428] text-slate-400'
+                    )}
+                  >
+                    {r.diff > 0 ? '+' : ''}
+                    {r.pct.toFixed(1)}%
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-200/60 dark:border-[#242428] font-mono text-[11px]">
+                  <div>
+                    <span className="text-[10px] font-sans text-slate-400 block">{momComparison.prevLabel}</span>
+                    <span className="text-slate-600 dark:text-zinc-300 tabular-nums">{formatINR(r.prev)}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-sans text-slate-400 block">{momComparison.currLabel}</span>
+                    <span className="font-semibold text-slate-900 dark:text-white tabular-nums">{formatINR(r.curr)}</span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] font-sans text-slate-400 block">Diff</span>
+                    <span
+                      className={cn(
+                        'font-bold tabular-nums',
+                        r.diff > 0 ? 'text-rose-500' : r.diff < 0 ? 'text-[#3ecf8e]' : 'text-slate-400'
+                      )}
+                    >
+                      {r.diff > 0 ? '+' : ''}
+                      {formatCompactINR(r.diff)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
             rightHeaderSlot={
               <span
                 className={cn(

@@ -1359,7 +1359,7 @@ export const NewVoucherPage: React.FC = () => {
                         setIsMultiVendor(false);
                       }}
                       className={cn(
-                        'px-2.5 py-1 text-[11px] font-medium rounded-[4px] transition-all cursor-pointer select-none',
+                        'px-3 py-2 sm:px-2.5 sm:py-1 min-h-[38px] sm:min-h-0 text-[11px] font-medium rounded-[4px] transition-all cursor-pointer select-none',
                         !isMultiVendor
                           ? 'bg-white dark:bg-[#282828] text-slate-900 dark:text-white shadow-2xs font-semibold'
                           : 'text-slate-500 dark:text-[#888888] hover:text-slate-800 dark:hover:text-[#dddddd]'
@@ -1374,7 +1374,7 @@ export const NewVoucherPage: React.FC = () => {
                         setIsMultiVendor(true);
                       }}
                       className={cn(
-                        'px-2.5 py-1 text-[11px] font-medium rounded-[4px] transition-all cursor-pointer select-none',
+                        'px-3 py-2 sm:px-2.5 sm:py-1 min-h-[38px] sm:min-h-0 text-[11px] font-medium rounded-[4px] transition-all cursor-pointer select-none',
                         isMultiVendor
                           ? 'bg-emerald-500/15 dark:bg-[#3ecf8e]/15 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/30 dark:border-[#3ecf8e]/30 shadow-2xs font-semibold'
                           : 'text-slate-500 dark:text-[#888888] hover:text-slate-800 dark:hover:text-[#dddddd]'

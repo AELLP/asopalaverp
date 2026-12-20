@@ -81,9 +81,10 @@ const WidgetSkeleton: React.FC<{ label: string; height?: string }> = ({ label, h
 
 export const DashboardPage: React.FC = () => {
   const { user, can, isBranchAllowed, getAllowedBranches } = useAuthStore();
-  const { selectedBranchId, branches, getActiveBranch } = useBranchStore();
+  const { selectedBranchId, branches, wallets, getActiveBranch } = useBranchStore();
   const { setActivePage, setCalculatorOpen } = useUIStore();
   const { vouchers, categories, departments, loading, refresh } = useVouchers();
+  const isDashboardSyncing = loading && vouchers.length === 0;
 
   // Role detection: Cashier vs Store Manager vs Super Admin vs Auditor
   const userRole = (user?.role_code || '').toLowerCase().replace(/[- ]/g, '_');
@@ -119,9 +120,13 @@ export const DashboardPage: React.FC = () => {
     }
   }, [user, selectedBranchId, branches, can, isRealAdmin, isBranchAllowed, getAllowedBranches]);
 
-  // Wallet & Liquidity State
-  const [cashBalance, setCashBalance] = useState(0);
-  const [upiBalance, setUpiBalance] = useState(0);
+  // Wallet & Liquidity State (Hydrate synchronously from store cache to prevent ₹0 flash)
+  const initialWallet =
+    wallets[selectedBranchId || 'Aellp-ASI'] ||
+    wallets[normalizeBranchCode(selectedBranchId || 'Aellp-ASI')] ||
+    wallets['Aellp-ASI'];
+  const [cashBalance, setCashBalance] = useState(() => Number(initialWallet?.cash_balance ?? 0));
+  const [upiBalance, setUpiBalance] = useState(() => Number(initialWallet?.upi_balance ?? 0));
   const [ledgerEntries, setLedgerEntries] = useState<WalletLedger[]>([]);
   const [advances, setAdvances] = useState<StaffAdvance[]>([]);
   const [isPeriodLocked, setIsPeriodLocked] = useState(false);
@@ -822,7 +827,11 @@ export const DashboardPage: React.FC = () => {
 
               {/* Bills Count Indicator */}
               <span className="px-2 py-0.5 rounded-[4px] text-[11px] font-medium font-mono tabular-nums bg-slate-100 dark:bg-[#1f1f1f] text-slate-600 dark:text-[#A1A1A1] border border-slate-200 dark:border-[#2e2e2e] whitespace-nowrap inline-flex items-center">
-                {timeRange === 'today' ? `${metrics.totalBills} bills today` : `${metrics.totalBills} bills in view`}
+                {isDashboardSyncing
+                  ? 'Syncing bills...'
+                  : timeRange === 'today'
+                  ? `${metrics.totalBills} ${metrics.totalBills === 1 ? 'bill' : 'bills'} today`
+                  : `${metrics.totalBills} ${metrics.totalBills === 1 ? 'bill' : 'bills'} in view`}
               </span>
 
               {/* Period Lock Status */}
@@ -850,7 +859,7 @@ export const DashboardPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActivePage('new-voucher')}
-                className="h-9 px-3.5 py-1.5 rounded-[6px] bg-[#3ecf8e] hover:bg-[#24b47e] text-[#171717] font-medium text-xs font-sans flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs active:bg-[#1fa672]"
+                className="h-10 sm:h-9 px-3.5 py-1.5 rounded-[6px] bg-[#3ecf8e] hover:bg-[#24b47e] text-[#171717] font-medium text-xs font-sans flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs active:bg-[#1fa672]"
               >
                 <Plus className="w-4 h-4 text-[#171717] stroke-[2.5]" />
                 <span>New Expense (F2)</span>
@@ -862,10 +871,11 @@ export const DashboardPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActivePage('reports')}
-                className="h-9 px-3 py-1.5 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] bg-slate-50 dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222222] text-slate-700 dark:text-[#A1A1A1] hover:text-slate-900 dark:hover:text-[#EDEDED] text-xs font-medium font-sans flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="h-10 sm:h-9 px-3 py-1.5 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] bg-slate-50 dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222222] text-slate-700 dark:text-[#A1A1A1] hover:text-slate-900 dark:hover:text-[#EDEDED] text-xs font-medium font-sans flex items-center gap-1.5 transition-colors cursor-pointer"
                 title="Consolidated Financial & Tally Prime Reports Hub"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-[#3ecf8e]" />
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#3ecf8e] shrink-0" />
+                <span className="sm:hidden">Reports</span>
                 <span className="hidden sm:inline">Reports &amp; Tally</span>
               </button>
             )}
@@ -879,7 +889,7 @@ export const DashboardPage: React.FC = () => {
                   setIsDuplicateModalOpen(true);
                 }}
                 className={cn(
-                  'h-9 px-3 py-1.5 rounded-[6px] border text-xs font-medium font-sans flex items-center gap-1.5 transition-colors cursor-pointer',
+                  'h-10 sm:h-9 px-3 py-1.5 rounded-[6px] border text-xs font-medium font-sans flex items-center gap-1.5 transition-colors cursor-pointer',
                   duplicateActiveCount > 0
                     ? 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20'
                     : 'border-slate-200 dark:border-[#2e2e2e] bg-slate-50 dark:bg-[#1a1a1a] text-slate-700 dark:text-[#A1A1A1] hover:text-slate-900 dark:hover:text-[#EDEDED]'
@@ -904,7 +914,7 @@ export const DashboardPage: React.FC = () => {
               type="button"
               onClick={() => refresh()}
               disabled={loading}
-              className="h-9 w-9 flex items-center justify-center rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] bg-slate-50 dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222222] text-slate-700 dark:text-[#A1A1A1] hover:text-slate-900 dark:hover:text-[#EDEDED] transition-colors cursor-pointer"
+              className="h-10 w-10 sm:h-9 sm:w-9 flex items-center justify-center rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] bg-slate-50 dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222222] text-slate-700 dark:text-[#A1A1A1] hover:text-slate-900 dark:hover:text-[#EDEDED] transition-colors cursor-pointer"
               title="Refresh Dashboard"
             >
               <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin text-[#3ecf8e]')} />
@@ -1384,7 +1394,7 @@ export const DashboardPage: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3 p-2 rounded-[8px] border border-slate-200/80 dark:border-[#242424] bg-white dark:bg-[#161616] shadow-2xs">
               <div className="flex flex-wrap items-center gap-2.5">
                 {/* Admin Sub-Tabs (Instant Overview vs Heavy Analytics) */}
-                <div className="flex items-center bg-slate-100 dark:bg-[#202020] p-0.5 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e]">
+                <div className="flex items-center bg-slate-100 dark:bg-[#202020] p-0.5 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] overflow-x-auto no-scrollbar max-w-full">
                   <button
                     type="button"
                     onClick={() => {
@@ -1392,13 +1402,13 @@ export const DashboardPage: React.FC = () => {
                       setAdminTab('overview');
                     }}
                     className={cn(
-                      'px-3 py-1 rounded-[4px] text-xs font-sans font-medium transition-colors cursor-pointer flex items-center gap-1.5',
+                      'px-3 py-1.5 sm:py-1 min-h-[38px] sm:min-h-0 rounded-[4px] text-xs font-sans font-medium whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 shrink-0',
                       adminTab === 'overview'
                         ? 'bg-white dark:bg-[#2a2a2a] text-slate-900 dark:text-white shadow-2xs'
                         : 'text-slate-600 dark:text-[#aaa] hover:text-slate-900 dark:hover:text-white'
                     )}
                   >
-                    <LayoutDashboard className="w-3.5 h-3.5 text-[#3ecf8e]" />
+                    <LayoutDashboard className="w-3.5 h-3.5 text-[#3ecf8e] shrink-0" />
                     <span>Live Operations</span>
                   </button>
                   <button
@@ -1408,13 +1418,13 @@ export const DashboardPage: React.FC = () => {
                       setAdminTab('analytics');
                     }}
                     className={cn(
-                      'px-3 py-1 rounded-[4px] text-xs font-sans font-medium transition-colors cursor-pointer flex items-center gap-1.5',
+                      'px-3 py-1.5 sm:py-1 min-h-[38px] sm:min-h-0 rounded-[4px] text-xs font-sans font-medium whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 shrink-0',
                       adminTab === 'analytics'
                         ? 'bg-white dark:bg-[#2a2a2a] text-[#3ecf8e] shadow-2xs'
                         : 'text-slate-600 dark:text-[#aaa] hover:text-slate-900 dark:hover:text-white'
                     )}
                   >
-                    <BarChart3 className="w-3.5 h-3.5 text-blue-500" />
+                    <BarChart3 className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                     <span>Deep Analytics &amp; Heatmaps</span>
                   </button>
                 </div>
@@ -1479,10 +1489,20 @@ export const DashboardPage: React.FC = () => {
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                   <MetricCard
                     label={timeRange === 'today' ? "Opening Balance" : "Period Opening"}
-                    value={timeRange === 'today' ? formatINR(treasuryBreakdown.total.opening) : formatINR(dailyCashSummary.periodOpening)}
+                    value={
+                      <>
+                        <span className="sm:hidden">{formatCompactINR(timeRange === 'today' ? treasuryBreakdown.total.opening : dailyCashSummary.periodOpening)}</span>
+                        <span className="hidden sm:inline">{timeRange === 'today' ? formatINR(treasuryBreakdown.total.opening) : formatINR(dailyCashSummary.periodOpening)}</span>
+                      </>
+                    }
                     subValue={
                       timeRange === 'today'
-                        ? `Cash ${formatCleanINR(treasuryBreakdown.cash.opening)} · UPI ${formatCleanINR(treasuryBreakdown.upi.opening)}`
+                        ? (
+                          <>
+                            <span className="sm:hidden">Cash {formatCompactINR(treasuryBreakdown.cash.opening)} · UPI {formatCompactINR(treasuryBreakdown.upi.opening)}</span>
+                            <span className="hidden sm:inline">Cash {formatCleanINR(treasuryBreakdown.cash.opening)} · UPI {formatCleanINR(treasuryBreakdown.upi.opening)}</span>
+                          </>
+                        )
                         : `Cash start (${tableStartDate || 'Start'})`
                     }
                     icon={Wallet}
@@ -1491,10 +1511,20 @@ export const DashboardPage: React.FC = () => {
 
                   <MetricCard
                     label={timeRange === 'today' ? "Inflows" : "Period Inflows"}
-                    value={timeRange === 'today' ? `+${formatINR(treasuryBreakdown.total.inflow)}` : `+${formatINR(inflowMetrics.totalInflow)}`}
+                    value={
+                      <>
+                        <span className="sm:hidden">+{formatCompactINR(timeRange === 'today' ? treasuryBreakdown.total.inflow : inflowMetrics.totalInflow)}</span>
+                        <span className="hidden sm:inline">+{timeRange === 'today' ? formatINR(treasuryBreakdown.total.inflow) : formatINR(inflowMetrics.totalInflow)}</span>
+                      </>
+                    }
                     subValue={
                       timeRange === 'today'
-                        ? `Cash ${formatCleanINR(treasuryBreakdown.cash.inflow)} · UPI ${formatCleanINR(treasuryBreakdown.upi.inflow)}`
+                        ? (
+                          <>
+                            <span className="sm:hidden">Cash {formatCompactINR(treasuryBreakdown.cash.inflow)} · UPI {formatCompactINR(treasuryBreakdown.upi.inflow)}</span>
+                            <span className="hidden sm:inline">Cash {formatCleanINR(treasuryBreakdown.cash.inflow)} · UPI {formatCleanINR(treasuryBreakdown.upi.inflow)}</span>
+                          </>
+                        )
                         : `${inflowMetrics.cashCount + inflowMetrics.upiCount} additions · Cash ${formatCleanINR(inflowMetrics.cashInflow)}`
                     }
                     icon={Coins}
@@ -1503,11 +1533,21 @@ export const DashboardPage: React.FC = () => {
 
                   <MetricCard
                     label={timeRange === 'today' ? "Paid Out" : "Period Outflow"}
-                    value={timeRange === 'today' ? `-${formatINR(treasuryBreakdown.total.outflow)}` : `-${formatINR(metrics.totalSpend)}`}
+                    value={
+                      <>
+                        <span className="sm:hidden">-{formatCompactINR(timeRange === 'today' ? treasuryBreakdown.total.outflow : metrics.totalSpend)}</span>
+                        <span className="hidden sm:inline">-{timeRange === 'today' ? formatINR(treasuryBreakdown.total.outflow) : formatINR(metrics.totalSpend)}</span>
+                      </>
+                    }
                     subValue={
                       timeRange === 'today'
-                        ? `Cash ${formatCleanINR(treasuryBreakdown.cash.outflow)} · UPI ${formatCleanINR(treasuryBreakdown.upi.outflow)}`
-                        : `${metrics.totalBills} bills · Cash ${formatCleanINR(metrics.cashSpend)}`
+                        ? (
+                          <>
+                            <span className="sm:hidden">Cash {formatCompactINR(treasuryBreakdown.cash.outflow)} · UPI {formatCompactINR(treasuryBreakdown.upi.outflow)}</span>
+                            <span className="hidden sm:inline">Cash {formatCleanINR(treasuryBreakdown.cash.outflow)} · UPI {formatCleanINR(treasuryBreakdown.upi.outflow)}</span>
+                          </>
+                        )
+                        : `${metrics.totalBills} ${metrics.totalBills === 1 ? 'bill' : 'bills'} · Cash ${formatCleanINR(metrics.cashSpend)}`
                     }
                     icon={Receipt}
                     onClick={() => setActivePage('expenses')}
@@ -1515,10 +1555,20 @@ export const DashboardPage: React.FC = () => {
 
                   <MetricCard
                     label={timeRange === 'today' ? "Remaining Balance" : "Closing Balance"}
-                    value={timeRange === 'today' ? formatINR(treasuryBreakdown.total.closing) : formatINR(dailyCashSummary.periodClosing)}
+                    value={
+                      <>
+                        <span className="sm:hidden">{formatCompactINR(timeRange === 'today' ? treasuryBreakdown.total.closing : dailyCashSummary.periodClosing)}</span>
+                        <span className="hidden sm:inline">{timeRange === 'today' ? formatINR(treasuryBreakdown.total.closing) : formatINR(dailyCashSummary.periodClosing)}</span>
+                      </>
+                    }
                     subValue={
                       timeRange === 'today'
-                        ? `Cash ${formatCleanINR(treasuryBreakdown.cash.closing)} · UPI ${formatCleanINR(treasuryBreakdown.upi.closing)}`
+                        ? (
+                          <>
+                            <span className="sm:hidden">Cash {formatCompactINR(treasuryBreakdown.cash.closing)} · UPI {formatCompactINR(treasuryBreakdown.upi.closing)}</span>
+                            <span className="hidden sm:inline">Cash {formatCleanINR(treasuryBreakdown.cash.closing)} · UPI {formatCleanINR(treasuryBreakdown.upi.closing)}</span>
+                          </>
+                        )
                         : `Drawer closing (${tableEndDate || 'Today'})`
                     }
                     statusDotColor={isLowFloatAlert ? '#ef4444' : undefined}
@@ -1645,17 +1695,22 @@ export const DashboardPage: React.FC = () => {
             {adminTab === 'analytics' && (
               <div className="space-y-4 animate-in fade-in duration-200">
                 {/* 7-Day Burn Rate Velocity Meter */}
-                <div className="p-4 bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424] rounded-[12px] flex items-center justify-between gap-3 shadow-2xs">
+                <div className="p-4 bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424] rounded-[12px] flex flex-wrap items-center justify-between gap-3 shadow-2xs">
                   <div className="flex items-center gap-2.5">
-                    <TrendingUp className="w-4 h-4 text-[#3ecf8e]" />
+                    <TrendingUp className="w-4 h-4 text-[#3ecf8e] shrink-0" />
                     <span className="text-xs text-slate-600 dark:text-[#A1A1A1]">
-                      7-Day Rolling Daily Average: <strong className="text-slate-900 dark:text-white font-mono">{formatINR(burnRateStats.rollingDailyAverage)}/day</strong>
+                      7-Day Rolling Daily Average:{' '}
+                      <strong className="text-slate-900 dark:text-white font-mono">
+                        {isDashboardSyncing ? 'Syncing...' : `${formatINR(burnRateStats.rollingDailyAverage)}/day`}
+                      </strong>
                     </span>
                   </div>
                   <span
                     className={cn(
                       'px-2.5 py-1 rounded-[4px] text-xs font-mono font-bold uppercase inline-flex items-center gap-1.5',
-                      burnRateStats.paceStatus === 'spike'
+                      isDashboardSyncing
+                        ? 'bg-slate-100 dark:bg-[#202020] text-slate-500 dark:text-zinc-400 border border-slate-200 dark:border-[#2e2e2e]'
+                        : burnRateStats.paceStatus === 'spike'
                         ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30'
                         : burnRateStats.paceStatus === 'above'
                         ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30'
@@ -1664,8 +1719,14 @@ export const DashboardPage: React.FC = () => {
                         : 'bg-emerald-500/15 text-emerald-600 dark:text-[#3ecf8e] border border-emerald-500/30'
                     )}
                   >
-                    <span>{burnRateStats.deltaPercent >= 0 ? `+${burnRateStats.deltaPercent}%` : `${burnRateStats.deltaPercent}%`}</span>
-                    <span>{burnRateStats.paceStatus === 'spike' ? 'Spend Spike Detected' : burnRateStats.paceStatus === 'above' ? 'Pacing Above Average' : burnRateStats.paceStatus === 'below' ? 'Below Average' : 'Normal Pacing'}</span>
+                    {isDashboardSyncing ? (
+                      <span>Calculating Pace...</span>
+                    ) : (
+                      <>
+                        <span>{burnRateStats.deltaPercent >= 0 ? `+${burnRateStats.deltaPercent}%` : `${burnRateStats.deltaPercent}%`}</span>
+                        <span>{burnRateStats.paceStatus === 'spike' ? 'Spend Spike Detected' : burnRateStats.paceStatus === 'above' ? 'Pacing Above Average' : burnRateStats.paceStatus === 'below' ? 'Below Average' : 'Normal Pacing'}</span>
+                      </>
+                    )}
                   </span>
                 </div>
 
@@ -1673,22 +1734,22 @@ export const DashboardPage: React.FC = () => {
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
                   {/* MoM Comparison Card */}
                   <div className="lg:col-span-6 p-4 sm:p-5 bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424] rounded-[12px] space-y-3 shadow-sm">
-                    <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#242424]">
-                      <div className="flex items-center gap-2.5">
-                        <Calendar className="w-4 h-4 text-blue-500" />
-                        <div>
-                          <h3 className="text-sm font-medium tracking-tight text-slate-900 dark:text-white font-sans">
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-[#242424]">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Calendar className="w-4 h-4 text-blue-500 shrink-0" />
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-medium tracking-tight text-slate-900 dark:text-white font-sans truncate">
                             MoM Spend Comparison
                           </h3>
-                          <p className="text-[11px] text-slate-500 dark:text-[#A1A1A1]">
-                            1st to {momComparison.currentDay}th of {momComparison.currentMonthName} vs {momComparison.prevMonthName}
+                          <p className="text-[11px] text-slate-500 dark:text-[#A1A1A1] truncate">
+                            1–{momComparison.currentDay} {momComparison.currentMonthName.slice(0, 3)} vs {momComparison.prevMonthName.slice(0, 3)}
                           </p>
                         </div>
                       </div>
 
                       <span
                         className={cn(
-                          'px-2.5 py-1 rounded-[4px] font-mono text-xs font-semibold tabular-nums inline-flex items-center gap-1',
+                          'px-2.5 py-1 rounded-[4px] font-mono text-xs font-semibold tabular-nums inline-flex items-center gap-1 shrink-0 whitespace-nowrap',
                           momComparison.deltaAmount > 0
                             ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30'
                             : 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] border border-emerald-500/30'
@@ -1710,28 +1771,28 @@ export const DashboardPage: React.FC = () => {
 
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
                       <div className="p-2.5 rounded-[8px] bg-slate-50 dark:bg-[#18181a] border border-slate-200 dark:border-[#262626]">
-                        <span className="text-[10px] font-mono text-slate-500 dark:text-zinc-400 block uppercase">
-                          This Month (1-{momComparison.currentDay} {momComparison.currentMonthName.slice(0, 3)})
+                        <span className="text-[10px] font-mono text-slate-500 dark:text-zinc-400 block uppercase whitespace-nowrap truncate">
+                          1–{momComparison.currentDay} {momComparison.currentMonthName.slice(0, 3)}
                         </span>
-                        <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-0.5 block">
+                        <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-0.5 block tabular-nums">
                           {formatINR(momComparison.currentMtdSpend)}
                         </span>
                       </div>
 
                       <div className="p-2.5 rounded-[8px] bg-slate-50 dark:bg-[#18181a] border border-slate-200 dark:border-[#262626]">
-                        <span className="text-[10px] font-mono text-slate-500 dark:text-zinc-400 block uppercase">
-                          Last Month Same Days
+                        <span className="text-[10px] font-mono text-slate-500 dark:text-zinc-400 block uppercase whitespace-nowrap truncate">
+                          1–{momComparison.currentDay} {momComparison.prevMonthName.slice(0, 3)}
                         </span>
-                        <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-0.5 block">
+                        <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-0.5 block tabular-nums">
                           {formatINR(momComparison.prevMtdSpend)}
                         </span>
                       </div>
 
                       <div className="p-2.5 rounded-[8px] bg-slate-50 dark:bg-[#18181a] border border-slate-200 dark:border-[#262626] col-span-2 sm:col-span-1">
-                        <span className="text-[10px] font-mono text-slate-500 dark:text-zinc-400 block uppercase">
-                          Full {momComparison.prevMonthName} Total
+                        <span className="text-[10px] font-mono text-slate-500 dark:text-zinc-400 block uppercase whitespace-nowrap truncate">
+                          Full {momComparison.prevMonthName.slice(0, 3)} Total
                         </span>
-                        <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-0.5 block">
+                        <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-0.5 block tabular-nums">
                           {formatINR(momComparison.prevFullMonthSpend)}
                         </span>
                       </div>
@@ -1740,48 +1801,48 @@ export const DashboardPage: React.FC = () => {
 
                   {/* Staff Advance Aging & Cash Runway Card */}
                   <div className="lg:col-span-6 p-4 sm:p-5 bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#242424] rounded-[12px] space-y-3 shadow-sm">
-                    <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-[#242424]">
-                      <div className="flex items-center gap-2.5">
-                        <Users className="w-4 h-4 text-purple-500" />
-                        <div>
-                          <h3 className="text-sm font-medium tracking-tight text-slate-900 dark:text-white font-sans">
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-[#242424]">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Users className="w-4 h-4 text-purple-500 shrink-0" />
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-medium tracking-tight text-slate-900 dark:text-white font-sans truncate">
                             Staff Advance Aging &amp; Cash Runway
                           </h3>
-                          <p className="text-[11px] text-slate-500 dark:text-[#A1A1A1]">
+                          <p className="text-[11px] text-slate-500 dark:text-[#A1A1A1] truncate">
                             Risk exposure on pending advances and drawer operational days
                           </p>
                         </div>
                       </div>
 
-                      <span className="px-2.5 py-1 rounded-[4px] bg-purple-500/10 border border-purple-500/20 text-purple-600 dark:text-purple-400 font-mono text-xs font-semibold tabular-nums shrink-0">
-                        Runway: ~{cashRunway.runwayDays} Days
+                      <span className="px-2.5 py-1 rounded-[4px] bg-purple-500/10 border border-purple-500/20 text-purple-600 dark:text-purple-400 font-mono text-xs font-semibold tabular-nums shrink-0 whitespace-nowrap">
+                        {isDashboardSyncing ? 'Runway: —' : `Runway: ~${cashRunway.runwayDays} Days`}
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2.5 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                       <div className="p-2.5 rounded-[8px] bg-emerald-500/5 dark:bg-[#14221a] border border-emerald-500/20">
-                        <span className="text-[10px] font-mono text-emerald-700 dark:text-[#3ecf8e] block uppercase">
-                          0 – 7 Days (Active)
+                        <span className="text-[10px] font-mono text-emerald-700 dark:text-[#3ecf8e] block uppercase whitespace-nowrap truncate">
+                          0–7d · Active
                         </span>
-                        <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-0.5 block">
+                        <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-0.5 block tabular-nums">
                           {formatINR(advanceAging.bracket0to7)}
                         </span>
                       </div>
 
                       <div className="p-2.5 rounded-[8px] bg-amber-500/5 dark:bg-[#221c14] border border-amber-500/20">
-                        <span className="text-[10px] font-mono text-amber-700 dark:text-amber-400 block uppercase">
-                          8 – 15 Days (Proof Due)
+                        <span className="text-[10px] font-mono text-amber-700 dark:text-amber-400 block uppercase whitespace-nowrap truncate">
+                          8–15d · Proof Due
                         </span>
-                        <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-0.5 block">
+                        <span className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-0.5 block tabular-nums">
                           {formatINR(advanceAging.bracket8to15)}
                         </span>
                       </div>
 
                       <div className="p-2.5 rounded-[8px] bg-rose-500/5 dark:bg-[#221417] border border-rose-500/20">
-                        <span className="text-[10px] font-mono text-rose-700 dark:text-rose-400 block uppercase">
-                          15+ Days (Deduct Salary)
+                        <span className="text-[10px] font-mono text-rose-700 dark:text-rose-400 block uppercase whitespace-nowrap truncate">
+                          15+d · Salary Hold
                         </span>
-                        <span className="text-sm font-mono font-semibold text-rose-600 dark:text-rose-400 mt-0.5 block">
+                        <span className="text-sm font-mono font-semibold text-rose-600 dark:text-rose-400 mt-0.5 block tabular-nums">
                           {formatINR(advanceAging.bracket15Plus)}
                         </span>
                       </div>
@@ -2169,6 +2230,7 @@ export const DashboardPage: React.FC = () => {
               categories={categories}
               departments={departments}
               hideTelemetry={true}
+              hideQuickActions={true}
               initialPageSize={15}
               startDate={tableStartDate}
               endDate={tableEndDate}

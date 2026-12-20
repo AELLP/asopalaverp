@@ -109,6 +109,7 @@ interface VoucherTableProps {
   departments: Department[];
   showActionBanner?: boolean;
   hideTelemetry?: boolean;
+  hideQuickActions?: boolean;
   initialPageSize?: number;
   startDate?: string;
   endDate?: string;
@@ -162,6 +163,7 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
   departments,
   showActionBanner = true,
   hideTelemetry = false,
+  hideQuickActions = false,
   initialPageSize = 15,
   startDate,
   endDate,
@@ -1012,8 +1014,8 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
       {/* ========================================================================= */}
       {/* 2.5 VIEW MODE TABS (Apple / Google Pro Data Table Hierarchy)               */}
       {/* ========================================================================= */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-200 dark:border-[#282828]">
-        <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-[#282828]">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
           <button
             type="button"
             onClick={() => {
@@ -1021,13 +1023,13 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
               setActiveSubTab('grid');
             }}
             className={cn(
-              'px-3 py-1.5 rounded-[6px] text-xs font-medium font-sans flex items-center gap-1.5 transition-colors cursor-pointer',
+              'px-3 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 rounded-[6px] text-xs font-medium font-sans whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors cursor-pointer',
               activeSubTab === 'grid'
                 ? 'bg-[#3ecf8e]/15 text-[#171717] dark:text-[#3ecf8e] font-semibold border border-[#3ecf8e]/30'
                 : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-[#202020] hover:text-slate-900 dark:hover:text-white'
             )}
           >
-            <Layers className="w-3.5 h-3.5" />
+            <Layers className="w-3.5 h-3.5 shrink-0" />
             <span>Data Grid</span>
             <span className="font-mono tabular-nums text-[10px] opacity-75">({filteredVouchers.length})</span>
           </button>
@@ -1041,14 +1043,15 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
                   setActiveSubTab('analytics_dept');
                 }}
                 className={cn(
-                  'px-3 py-1.5 rounded-[6px] text-xs font-medium font-sans flex items-center gap-1.5 transition-colors cursor-pointer',
+                  'px-3 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 rounded-[6px] text-xs font-medium font-sans whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors cursor-pointer',
                   activeSubTab === 'analytics_category' || activeSubTab === 'analytics_dept' || activeSubTab === 'analytics_payee'
                     ? 'bg-[#3ecf8e]/15 text-[#171717] dark:text-[#3ecf8e] font-semibold border border-[#3ecf8e]/30'
                     : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-[#202020] hover:text-slate-900 dark:hover:text-white'
                 )}
               >
-                <BarChart3 className="w-3.5 h-3.5" />
-                <span>Department &amp; Category Reports</span>
+                <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">Dept &amp; Categories</span>
+                <span className="hidden sm:inline">Department &amp; Category Reports</span>
               </button>
 
               <button
@@ -1058,42 +1061,44 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
                   setActiveSubTab('report');
                 }}
                 className={cn(
-                  'px-3 py-1.5 rounded-[6px] text-xs font-medium font-sans flex items-center gap-1.5 transition-colors cursor-pointer',
+                  'px-3 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 rounded-[6px] text-xs font-medium font-sans whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors cursor-pointer',
                   activeSubTab === 'report'
                     ? 'bg-[#3ecf8e]/15 text-[#171717] dark:text-[#3ecf8e] font-semibold border border-[#3ecf8e]/30'
                     : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-[#202020] hover:text-slate-900 dark:hover:text-white'
                 )}
               >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
                 <span>Audit Report</span>
               </button>
             </>
           )}
         </div>
 
-        {/* Pro Quick Actions */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setActivePage('reports')}
-            className="px-2.5 py-1 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] hover:bg-slate-50 dark:hover:bg-[#202020] text-xs font-medium font-sans text-slate-700 dark:text-zinc-300 flex items-center gap-1.5 cursor-pointer shadow-2xs"
-            title="Open Financial Reports Hub for all exports and audits (F5)"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-[#3ecf8e]" />
-            <span>Reports Hub</span>
-          </button>
-
-          {showActionBanner && (
+        {/* Pro Quick Actions (hidden when parent page header already exposes primary CTAs) */}
+        {!hideQuickActions && (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setActivePage('new-voucher')}
-              className="px-3 py-1 rounded-[6px] bg-[#3ecf8e] hover:bg-[#24b47e] text-[#171717] text-xs font-semibold flex items-center gap-1.5 cursor-pointer font-sans shadow-xs"
+              onClick={() => setActivePage('reports')}
+              className="px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] hover:bg-slate-50 dark:hover:bg-[#202020] text-xs font-medium font-sans text-slate-700 dark:text-zinc-300 flex items-center gap-1.5 cursor-pointer shadow-2xs"
+              title="Open Financial Reports Hub for all exports and audits (F5)"
             >
-              <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-              <span>Record Expense</span>
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#3ecf8e]" />
+              <span>Reports Hub</span>
             </button>
-          )}
-        </div>
+
+            {showActionBanner && (
+              <button
+                type="button"
+                onClick={() => setActivePage('new-voucher')}
+                className="px-3 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 rounded-[6px] bg-[#3ecf8e] hover:bg-[#24b47e] text-[#171717] text-xs font-semibold flex items-center gap-1.5 cursor-pointer font-sans shadow-xs"
+              >
+                <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                <span>Record Expense</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ========================================================================= */}
@@ -1101,8 +1106,8 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
       {/* ========================================================================= */}
       <div className="relative z-30 flex flex-col md:flex-row md:items-center justify-between gap-2.5 p-2.5 rounded-[12px] bg-white dark:bg-[#161616] border border-slate-200 dark:border-[#282828] shadow-xs">
         {/* Left: Quick View Presets Chips & Part-Load Rows (10 to 100) */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 overflow-x-auto pb-1 md:pb-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-1 min-w-0">
             {[
               { id: 'all', label: 'All' },
               { id: 'cash', label: 'Cash Only' },
@@ -1120,7 +1125,7 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
                     setActiveView(preset.id as ViewPreset);
                   }}
                   className={cn(
-                    'px-2.5 py-1 rounded-[6px] text-xs font-medium font-sans whitespace-nowrap transition-colors cursor-pointer',
+                    'px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 rounded-[6px] text-xs font-medium font-sans whitespace-nowrap transition-colors cursor-pointer',
                     isSel
                       ? 'bg-[#3ecf8e]/15 text-[#171717] dark:text-[#3ecf8e] font-semibold border border-[#3ecf8e]/30'
                       : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-[#202020] hover:text-slate-900 dark:hover:text-white'
@@ -1176,8 +1181,8 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
               aria-label="Search expense vouchers"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search amount, category, dept, user, bill # (/)..."
-              className="bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#282828] rounded-[6px] pl-8 pr-6 h-8 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#707070] focus:outline-none focus:border-[#3ecf8e] focus:ring-1 focus:ring-[#3ecf8e]/30 w-full transition-all font-sans shadow-2xs"
+              placeholder="Search bill #, vendor, amount (/)..."
+              className="bg-white dark:bg-[#141414] border border-slate-200 dark:border-[#282828] rounded-[6px] pl-8 pr-6 h-9 sm:h-8 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-[#707070] focus:outline-none focus:border-[#3ecf8e] focus:ring-1 focus:ring-[#3ecf8e]/30 w-full transition-all font-sans shadow-2xs"
             />
             {search && (
               <button
@@ -1819,20 +1824,22 @@ export const VoucherTable: React.FC<VoucherTableProps> = ({
 
                           {/* Center: Payee Name, Category, Timestamp, Mode */}
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <h4 className="font-semibold text-xs text-slate-900 dark:text-white truncate">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <h4 className="font-semibold text-xs text-slate-900 dark:text-white truncate min-w-0 flex-1">
                                 {v.recipient_name || '—'}
                               </h4>
                               {getRelativeDateBadge(v.payment_date) && (
-                                <span className="px-1.5 py-0.2 rounded-[4px] text-[9px] font-mono font-semibold uppercase bg-slate-100 dark:bg-[#252528] text-slate-600 dark:text-zinc-300 border border-slate-200/80 dark:border-[#333]">
+                                <span className="px-1.5 py-0.2 rounded-[4px] text-[9px] font-mono font-semibold uppercase bg-slate-100 dark:bg-[#252528] text-slate-600 dark:text-zinc-300 border border-slate-200/80 dark:border-[#333] shrink-0 whitespace-nowrap">
                                   {getRelativeDateBadge(v.payment_date)}
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-500 dark:text-zinc-400 truncate font-sans">
-                              <span>{v.category_name}</span>
-                              <span>•</span>
-                              <span className="font-mono text-[10px]">{formatDate(v.created_at || v.payment_date, 'HH:mm')}</span>
+                            <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-500 dark:text-zinc-400 font-sans min-w-0">
+                              <span className="truncate min-w-0">{v.category_name}</span>
+                              <span className="shrink-0">•</span>
+                              <span className="font-mono text-[10px] tabular-nums shrink-0 whitespace-nowrap">
+                                {formatDate(v.created_at || v.payment_date, 'HH:mm')}
+                              </span>
                             </div>
                             <div className="flex items-center gap-1.5 mt-1">
                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] bg-slate-100 dark:bg-[#222222] text-slate-600 dark:text-zinc-300 font-mono text-[10px] font-medium border border-slate-200/80 dark:border-[#2a2a2a]">

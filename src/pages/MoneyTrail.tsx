@@ -742,7 +742,7 @@ export const MoneyTrail: React.FC = () => {
                   setSelectedBranchFilter(e.target.value);
                   setLedgerPage(1);
                 }}
-                className="bg-slate-100 dark:bg-[#202020] border border-slate-200 dark:border-[#2a2a2a] rounded-[6px] px-2.5 py-1 text-slate-800 dark:text-[#E0E0E0] font-medium outline-hidden focus:border-[#3ecf8e]"
+                className="bg-slate-100 dark:bg-[#202020] border border-slate-200 dark:border-[#2a2a2a] rounded-[6px] px-2.5 py-2 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-800 dark:text-[#E0E0E0] font-medium outline-hidden focus:border-[#3ecf8e]"
               >
                 <option value="ALL">All Showrooms</option>
                 {branches.map((b) => (
@@ -753,7 +753,7 @@ export const MoneyTrail: React.FC = () => {
               </select>
             </div>
 
-            <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#202020] p-0.5 rounded-[6px] border border-slate-200 dark:border-[#2a2a2a]">
+            <div className="flex items-center gap-1 bg-slate-100 dark:bg-[#202020] p-0.5 rounded-[6px] border border-slate-200 dark:border-[#2a2a2a] overflow-x-auto no-scrollbar max-w-full">
               {(['today', 'this_week', 'this_month', 'last_month', 'all'] as TimeRangePreset[]).map((t) => (
                 <button
                   key={t}
@@ -762,7 +762,7 @@ export const MoneyTrail: React.FC = () => {
                     setLedgerPage(1);
                   }}
                   className={cn(
-                    'px-2.5 py-0.5 rounded-[4px] capitalize transition-colors font-medium cursor-pointer',
+                    'px-2.5 py-1.5 sm:py-0.5 min-h-[34px] sm:min-h-0 rounded-[4px] capitalize whitespace-nowrap shrink-0 transition-colors font-medium cursor-pointer',
                     timeRange === t
                       ? 'bg-white dark:bg-[#2e2e2e] text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
@@ -779,7 +779,7 @@ export const MoneyTrail: React.FC = () => {
                 setChannelFilter(e.target.value as any);
                 setLedgerPage(1);
               }}
-              className="bg-slate-100 dark:bg-[#202020] border border-slate-200 dark:border-[#2a2a2a] rounded-[6px] px-2 py-1 text-slate-800 dark:text-[#E0E0E0] font-medium outline-hidden"
+              className="bg-slate-100 dark:bg-[#202020] border border-slate-200 dark:border-[#2a2a2a] rounded-[6px] px-2.5 py-2 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-800 dark:text-[#E0E0E0] font-medium outline-hidden"
             >
               <option value="ALL">Cash + UPI</option>
               <option value="Physical_Cash">Cash Only</option>
@@ -787,14 +787,14 @@ export const MoneyTrail: React.FC = () => {
             </select>
           </div>
 
-          <div className="relative min-w-[200px] sm:min-w-[250px]">
+          <div className="relative w-full sm:w-auto sm:min-w-[240px]">
             <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search voucher, supplier, note..."
-              className="w-full bg-slate-100 dark:bg-[#202020] border border-slate-200 dark:border-[#2a2a2a] rounded-[6px] pl-8 pr-3 py-1 text-slate-800 dark:text-[#E0E0E0] placeholder-slate-400 text-xs outline-hidden focus:border-[#3ecf8e]"
+              placeholder="Search bill #, vendor, note..."
+              className="w-full bg-slate-100 dark:bg-[#202020] border border-slate-200 dark:border-[#2a2a2a] rounded-[6px] pl-8 pr-3 py-2 sm:py-1 min-h-[36px] sm:min-h-0 text-slate-800 dark:text-[#E0E0E0] placeholder-slate-400 text-xs outline-hidden focus:border-[#3ecf8e]"
             />
           </div>
         </div>

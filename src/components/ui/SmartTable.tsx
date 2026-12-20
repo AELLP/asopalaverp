@@ -58,6 +58,7 @@ interface SmartTableProps<T> {
   title?: string;
   subtitle?: string;
   rightHeaderSlot?: React.ReactNode;
+  mobileCardRender?: (row: T, index: number) => React.ReactNode;
 }
 
 export function SmartTable<T>({
@@ -75,6 +76,7 @@ export function SmartTable<T>({
   title,
   subtitle,
   rightHeaderSlot,
+  mobileCardRender,
 }: SmartTableProps<T>) {
   const [query, setQuery] = useState('');
   const [activeFilters, setActiveFilters] = useState<Record<number, string>>({});
@@ -390,7 +392,7 @@ export function SmartTable<T>({
           <button
             type="button"
             onClick={handleCopy}
-            className="h-8 px-2.5 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] bg-slate-50 dark:bg-[#1c1c1f] hover:bg-slate-100 dark:hover:bg-[#252528] text-slate-700 dark:text-[#d0d0d0] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+            className="h-9 sm:h-8 px-2.5 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] bg-slate-50 dark:bg-[#1c1c1f] hover:bg-slate-100 dark:hover:bg-[#252528] text-slate-700 dark:text-[#d0d0d0] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
             title="Copy filtered rows to clipboard"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-[#3ecf8e]" /> : <Copy className="w-3.5 h-3.5" />}
@@ -400,7 +402,7 @@ export function SmartTable<T>({
           <button
             type="button"
             onClick={handleExport}
-            className="h-8 px-2.5 rounded-[6px] bg-[#3ecf8e]/15 hover:bg-[#3ecf8e]/25 border border-[#3ecf8e]/30 text-emerald-700 dark:text-[#3ecf8e] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+            className="h-9 sm:h-8 px-2.5 rounded-[6px] bg-[#3ecf8e]/15 hover:bg-[#3ecf8e]/25 border border-[#3ecf8e]/30 text-emerald-700 dark:text-[#3ecf8e] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
             title="Download filtered rows as CSV"
           >
             <Download className="w-3.5 h-3.5" />
@@ -455,8 +457,27 @@ export function SmartTable<T>({
         </div>
       )}
 
+      {/* Mobile Card Feed (when mobileCardRender provided) */}
+      {mobileCardRender && (
+        <div className="sm:hidden p-3 space-y-2.5">
+          {paginatedRows.length === 0 ? (
+            <div className="py-8 text-center text-slate-400 text-xs">{emptyMessage}</div>
+          ) : (
+            paginatedRows.map((row, idx) => (
+              <div
+                key={rowKey(row, (safePage - 1) * pageSize + idx)}
+                onClick={() => onRowClick && onRowClick(row)}
+                className={cn(onRowClick && 'cursor-pointer')}
+              >
+                {mobileCardRender(row, (safePage - 1) * pageSize + idx)}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
       {/* Table Body */}
-      <div className="overflow-x-auto">
+      <div className={cn(mobileCardRender ? 'hidden sm:block overflow-x-auto' : 'overflow-x-auto')}>
         <table className="w-full text-left border-collapse text-xs">
           <thead>
             <tr className="border-b border-slate-200 dark:border-[#242424] bg-slate-50/75 dark:bg-[#1a1a1c] text-[11px] font-mono uppercase text-slate-500 dark:text-[#7a7a7a]">

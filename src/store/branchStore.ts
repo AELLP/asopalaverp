@@ -36,10 +36,32 @@ const getInitialBranch = (): string => {
   return 'Aellp-ASI';
 };
 
+const getInitialWallets = (): Record<string, BranchWallet> => {
+  if (typeof window === 'undefined') return {};
+  const map: Record<string, BranchWallet> = {};
+  try {
+    DEFAULT_BRANCHES.forEach((b) => {
+      const raw =
+        localStorage.getItem(`asopalav_wallet_${b.branch_id}`) ||
+        localStorage.getItem(`asopalav_wallet_${normalizeBranchCode(b.branch_id)}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed) {
+          map[b.branch_id] = parsed;
+          map[normalizeBranchCode(b.branch_id)] = parsed;
+        }
+      }
+    });
+    const rawAll = localStorage.getItem('asopalav_wallet_ALL');
+    if (rawAll) map['ALL'] = JSON.parse(rawAll);
+  } catch {}
+  return map;
+};
+
 export const useBranchStore = create<BranchState>((set, get) => ({
   selectedBranchId: getInitialBranch(),
   branches: DEFAULT_BRANCHES,
-  wallets: {},
+  wallets: getInitialWallets(),
   currentSession: null,
   loading: false,
 

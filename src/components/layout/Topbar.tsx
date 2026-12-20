@@ -214,7 +214,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
             type="button"
             onClick={toggleMobileSidebar}
             aria-label="Open navigation sidebar"
-            className="lg:hidden flex items-center justify-center w-9 h-9 rounded-[6px] text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-[#1c1c1c] border border-transparent hover:border-slate-200 dark:hover:border-[#282828] transition-colors cursor-pointer shrink-0"
+            className="lg:hidden flex items-center justify-center w-10 h-10 rounded-[6px] text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-[#1c1c1c] border border-transparent hover:border-slate-200 dark:hover:border-[#282828] transition-colors cursor-pointer shrink-0"
             title="Open Navigation"
           >
             <Menu className="w-5 h-5 stroke-[2]" />
@@ -241,7 +241,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
             type="button"
             onClick={() => setSearchOpen(true)}
             aria-label="Search"
-            className="lg:hidden flex items-center justify-center w-9 h-9 rounded-[6px] border border-slate-200/80 dark:border-[#242424] hover:border-slate-300 dark:hover:border-[#2e2e2e] bg-slate-50/50 dark:bg-[#181818] hover:bg-slate-100 dark:hover:bg-[#202020] text-slate-600 dark:text-[#a1a1a1] transition-colors cursor-pointer shadow-2xs shrink-0"
+            className="lg:hidden flex items-center justify-center w-10 h-10 rounded-[6px] border border-slate-200/80 dark:border-[#242424] hover:border-slate-300 dark:hover:border-[#2e2e2e] bg-slate-50/50 dark:bg-[#181818] hover:bg-slate-100 dark:hover:bg-[#202020] text-slate-600 dark:text-[#a1a1a1] transition-colors cursor-pointer shadow-2xs shrink-0"
             title="Search"
           >
             <Search className="w-4 h-4 stroke-[1.8]" />
@@ -282,7 +282,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
                   <IndianRupee className="w-3.5 h-3.5 text-emerald-600 dark:text-[#3ecf8e] shrink-0 stroke-[2.2]" />
                   <span className="text-[11px] uppercase font-mono tracking-wider text-slate-400 dark:text-[#707070]">Cash:</span>
                   <strong className="font-semibold tabular-nums text-xs text-emerald-600 dark:text-[#3ecf8e]">
-                    <AnimatedCounter value={cashBalance} isCurrency />
+                    {targetWallet ? <AnimatedCounter value={cashBalance} duration={0} isCurrency /> : '—'}
                   </strong>
                   {todayTreasurySummary && (
                     <span className="hidden 2xl:inline-flex items-center gap-1 text-[10px] text-slate-400 dark:text-[#707070] font-mono border-l border-slate-200 dark:border-[#333333] pl-2 ml-0.5">
@@ -395,7 +395,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
               >
                 <span className="text-[11px] uppercase font-mono tracking-wider text-slate-400 dark:text-[#707070]">UPI:</span>
                 <strong className="font-semibold tabular-nums text-xs text-sky-500 dark:text-sky-400">
-                  <AnimatedCounter value={upiBalance} isCurrency />
+                  {targetWallet ? <AnimatedCounter value={upiBalance} duration={0} isCurrency /> : '—'}
                 </strong>
               </button>
             </>

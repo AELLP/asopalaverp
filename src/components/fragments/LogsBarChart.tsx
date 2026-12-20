@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { format, subMinutes, addMinutes } from 'date-fns';
+import { format, addMinutes } from 'date-fns';
 import { ExpenseVoucher } from '@/types/database';
 import { cn, formatINR } from '@/lib/utils';
 import { Receipt, Wallet, HandCoins, ShieldCheck } from 'lucide-react';
@@ -45,24 +45,27 @@ export const LogsBarChart: React.FC<LogsBarChartProps> = ({ metrics, vouchers = 
   const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
   const [hoveredSlotIndex, setHoveredSlotIndex] = useState<number | null>(null);
 
-  // 26 Time slots spanning the active showroom trading session
-  const now = useMemo(() => new Date(), []);
-  const startTime = useMemo(() => subMinutes(now, 52), [now]);
-  const startTimeStr = useMemo(() => format(startTime, 'd MMM, h:mm a'), [startTime]);
-  const endTimeStr = useMemo(() => format(now, 'd MMM, h:mm a'), [now]);
+  // 26 half-hour slots spanning showroom trading hours (09:30 AM to 10:00 PM)
+  const startTime = useMemo(() => {
+    const base = new Date();
+    base.setHours(9, 30, 0, 0);
+    return base;
+  }, []);
+  const startTimeStr = '09:30 AM';
+  const endTimeStr = '10:00 PM';
 
   const numSlots = 26;
 
   // Asopalav ERP Operational Telemetry Streams (Styled in Supabase Studio Aesthetics)
   const cards = useMemo<TelemetryCardData[]>(() => {
-    // Generate 26-slot run-rate solely with real voucher overlays (pure 0 if empty)
+    // Generate 26 half-hour showroom slots solely with real voucher overlays (pure 0 if empty)
     const makeRunRateSlots = (methodFilter?: 'Physical_Cash' | 'Online_UPI', highValueOnly = false) => {
       const slots: BarSlot[] = [];
 
       for (let i = 0; i < numSlots; i++) {
-        const slotTime = addMinutes(startTime, i * 2);
+        const slotTime = addMinutes(startTime, i * 30);
         slots.push({
-          timeStr: format(slotTime, 'd MMM, h:mm a'),
+          timeStr: format(slotTime, 'h:mm a'),
           infos: 0,
           warnings: 0,
           errors: 0,
@@ -71,14 +74,16 @@ export const LogsBarChart: React.FC<LogsBarChartProps> = ({ metrics, vouchers = 
         });
       }
 
-      // Layer real vouchers onto slots
+      // Layer real vouchers onto exact 30-minute business-hour slots
       vouchers.forEach((v) => {
         if (methodFilter && v.payment_method !== methodFilter) return;
         const amt = Number(v.total_amount) || 0;
         if (highValueOnly && amt <= 10000) return;
 
         const dt = new Date(v.created_at || v.payment_date);
-        const slotIdx = Math.abs(dt.getMinutes() + dt.getHours() * 2) % numSlots;
+        const minsSinceOpen = (dt.getHours() * 60 + dt.getMinutes()) - (9 * 60 + 30);
+        const rawIdx = Math.floor(minsSinceOpen / 30);
+        const slotIdx = Math.min(numSlots - 1, Math.max(0, Number.isFinite(rawIdx) ? rawIdx : 0));
 
         if (v.status === 'Voided') {
           slots[slotIdx].errors += 1;

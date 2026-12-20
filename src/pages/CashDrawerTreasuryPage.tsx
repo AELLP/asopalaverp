@@ -656,36 +656,38 @@ export const CashDrawerTreasuryPage: React.FC = () => {
               />
             </div>
 
-            {/* Unified Airline-Style DateRangePicker for Date Range selection */}
-            <DateRangePicker
-              startDate={dateBounds.start || ''}
-              endDate={dateBounds.end || ''}
-              onChange={(range) => {
-                setSelectedDayFilter(null);
-                setCustomStartDate(range.startDate);
-                setCustomEndDate(range.endDate);
-                setDateFilter('custom');
-              }}
-              size="sm"
-            />
-
-            {(dateFilter !== 'all' || customStartDate || customEndDate || selectedDayFilter) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setDateFilter('all');
-                  setCustomDate('');
-                  setCustomStartDate('');
-                  setCustomEndDate('');
+            {/* Unified Airline-Style DateRangePicker + Inline Reset */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <DateRangePicker
+                startDate={dateBounds.start || ''}
+                endDate={dateBounds.end || ''}
+                onChange={(range) => {
                   setSelectedDayFilter(null);
+                  setCustomStartDate(range.startDate);
+                  setCustomEndDate(range.endDate);
+                  setDateFilter('custom');
                 }}
-                className="h-8 px-2 py-1 rounded-[6px] border border-rose-500/20 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-medium font-sans flex items-center gap-1 transition-colors cursor-pointer"
-                title="Reset Date Range"
-              >
-                <X className="w-3 h-3" />
-                <span className="hidden sm:inline">Reset</span>
-              </button>
-            )}
+                size="sm"
+              />
+
+              {(dateFilter !== 'all' || customStartDate || customEndDate || selectedDayFilter) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateFilter('all');
+                    setCustomDate('');
+                    setCustomStartDate('');
+                    setCustomEndDate('');
+                    setSelectedDayFilter(null);
+                  }}
+                  className="h-9 sm:h-8 px-2.5 py-1 rounded-[6px] border border-rose-500/20 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-medium font-sans flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                  title="Reset Date Range"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              )}
+            </div>
 
             {/* Active Day Filter Indicator */}
             {selectedDayFilter && (

@@ -31,9 +31,9 @@ export const SegmentedControl = <T extends string = string>({
   if (!options || options.length === 0) return null;
 
   const sizeClasses = {
-    sm: 'h-[30px] p-0.5 text-xs',
-    md: 'h-[34px] p-0.5 text-xs',
-    lg: 'h-[38px] p-1 text-sm',
+    sm: 'h-[36px] sm:h-[30px] p-0.5 text-xs',
+    md: 'h-[40px] sm:h-[34px] p-0.5 text-xs',
+    lg: 'h-[42px] sm:h-[38px] p-1 text-sm',
   };
 
   const btnSizeClasses = {

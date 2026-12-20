@@ -813,11 +813,42 @@ export const Sidebar: React.FC = () => {
               setMobileSidebarOpen(false);
             }}
             aria-label="Close navigation menu"
-            className="w-8 h-8 rounded-[6px] bg-slate-100 dark:bg-[#222222] hover:bg-slate-200 dark:hover:bg-[#2c2c2c] text-slate-700 dark:text-zinc-200 flex items-center justify-center transition-colors cursor-pointer border border-slate-200/80 dark:border-[#2e2e2e]"
+            className="w-10 h-10 rounded-[6px] bg-slate-100 dark:bg-[#222222] hover:bg-slate-200 dark:hover:bg-[#2c2c2c] text-slate-700 dark:text-zinc-200 flex items-center justify-center transition-colors cursor-pointer border border-slate-200/80 dark:border-[#2e2e2e]"
           >
             <X className="w-4 h-4 stroke-[2]" />
           </button>
         </div>
+
+        {/* Mobile Showroom Switcher */}
+        {isBranchSwitcherEnabled && (
+          <div className="px-3 py-2.5 border-b border-slate-200/80 dark:border-[#242424] bg-white dark:bg-[#141414] shrink-0">
+            <label
+              htmlFor="mobile-branch-switcher"
+              className="block text-[10px] font-mono uppercase tracking-wider text-slate-400 dark:text-[#707070] mb-1"
+            >
+              Active Showroom
+            </label>
+            <div className="relative">
+              <select
+                id="mobile-branch-switcher"
+                value={selectedBranchId}
+                onChange={(e) => {
+                  setSelectedBranchId(e.target.value);
+                  setMobileSidebarOpen(false);
+                }}
+                className="w-full h-10 pl-3 pr-8 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] bg-slate-50 dark:bg-[#1a1a1a] text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:border-[#3ecf8e] appearance-none cursor-pointer"
+              >
+                {canViewAll && <option value="ALL">All Showrooms (Consolidated)</option>}
+                {allowedBranches.map((b) => (
+                  <option key={b.branch_id} value={b.branch_id}>
+                    {b.branch_name} ({b.branch_code})
+                  </option>
+                ))}
+              </select>
+              <ChevronsUpDown className="w-3.5 h-3.5 text-slate-400 dark:text-[#888888] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            </div>
+          </div>
+        )}
 
         {/* Scrollable Navigation List */}
         <div className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
@@ -847,7 +878,7 @@ export const Sidebar: React.FC = () => {
                           setMobileSidebarOpen(false);
                         }}
                         className={cn(
-                          'w-full flex items-center justify-between px-3 py-2.5 rounded-[6px] text-xs transition-colors font-sans cursor-pointer',
+                          'w-full min-h-[42px] flex items-center justify-between px-3 py-2.5 rounded-[6px] text-xs transition-colors font-sans cursor-pointer',
                           isActive
                             ? 'bg-emerald-500/10 text-emerald-800 dark:text-[#3ecf8e] font-semibold border border-emerald-500/20 shadow-2xs'
                             : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-[#202020]'
@@ -913,7 +944,7 @@ export const Sidebar: React.FC = () => {
                 setMobileSidebarOpen(false);
                 lockScreen();
               }}
-              className="h-9 px-3 rounded-[6px] bg-white dark:bg-[#1a1a1a] hover:bg-amber-50 dark:hover:bg-amber-950/20 text-slate-700 dark:text-zinc-200 hover:text-amber-600 dark:hover:text-amber-400 border border-slate-200/80 dark:border-[#2a2a2a] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
+              className="h-10 px-3 rounded-[6px] bg-white dark:bg-[#1a1a1a] hover:bg-amber-50 dark:hover:bg-amber-950/20 text-slate-700 dark:text-zinc-200 hover:text-amber-600 dark:hover:text-amber-400 border border-slate-200/80 dark:border-[#2a2a2a] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
             >
               <Lock className="w-3.5 h-3.5" />
               <span>Lock Screen</span>
@@ -925,7 +956,7 @@ export const Sidebar: React.FC = () => {
                 setMobileSidebarOpen(false);
                 logout();
               }}
-              className="h-9 px-3 rounded-[6px] bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/25 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
+              className="h-10 px-3 rounded-[6px] bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/25 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span>Sign Out</span>
@@ -939,7 +970,7 @@ export const Sidebar: React.FC = () => {
               onClick={() => {
                 toggleTheme();
               }}
-              className="h-8 rounded-[6px] bg-white dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222222] border border-slate-200/80 dark:border-[#2a2a2a] text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              className="h-10 rounded-[6px] bg-white dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222222] border border-slate-200/80 dark:border-[#2a2a2a] text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               {theme === 'light' ? (
                 <>
@@ -960,7 +991,7 @@ export const Sidebar: React.FC = () => {
                 setMobileSidebarOpen(false);
                 setShortcutsModalOpen(true);
               }}
-              className="h-8 rounded-[6px] bg-white dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222222] border border-slate-200/80 dark:border-[#2a2a2a] text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              className="h-10 rounded-[6px] bg-white dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222222] border border-slate-200/80 dark:border-[#2a2a2a] text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               <Keyboard className="w-3.5 h-3.5" />
               <span>Shortcuts</span>
