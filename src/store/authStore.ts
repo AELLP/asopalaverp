@@ -468,8 +468,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       // M-9: Also sync to Supabase so PIN persists across devices and cache clears
       (async () => {
         try {
-          const { supabase: sb } = await import('@/lib/supabase');
-          await sb.from('app_users').update({ lock_pin_hash: hashedPin }).eq('id', userId);
+          await supabase.from('app_users').update({ lock_pin_hash: hashedPin }).eq('id', userId);
         } catch (e) {
           console.warn('[PIN] Could not sync PIN to Supabase — stored locally only:', e);
         }
@@ -563,8 +562,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       if (!user?.id) return; // No session to verify
 
       try {
-        const { supabase: sb } = await import('@/lib/supabase');
-        const { data: dbUser, error } = await sb
+        const { data: dbUser, error } = await supabase
           .from('app_users')
           .select('role_code, is_active, assigned_branches')
           .eq('id', user.id)

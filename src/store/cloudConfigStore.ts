@@ -22,8 +22,6 @@ export const DEFAULT_CLOUD_CONFIG: CloudConfig = {
   cloudflareAccountId: import.meta.env.VITE_CLOUDFLARE_ACCOUNT_ID || '41fcdd0b926599600e392e23fd9a17ce',
   r2BucketName: import.meta.env.VITE_R2_BUCKET_NAME || 'asopalav-erp-media',
   r2PublicDomain: import.meta.env.VITE_R2_PUBLIC_DOMAIN || 'https://pub-5c613915e11142e0af82109d818863e1.r2.dev',
-  r2AccessKeyId: import.meta.env.VITE_R2_ACCESS_KEY_ID || 'de26211b45ce57522107182dbfe2a052',
-  r2SecretAccessKey: import.meta.env.VITE_R2_SECRET_ACCESS_KEY || '7a2a490c0719abbb3b1cfb588c17aeeccfe3cb6369bf44e62b5c93843b4ba678',
   customDomain: 'erp.asopalav.com',
   pagesProjectName: 'asopalav-erp',
 };
@@ -40,8 +38,6 @@ export const getStoredCloudConfig = (): CloudConfig => {
     return {
       ...DEFAULT_CLOUD_CONFIG,
       ...parsed,
-      r2AccessKeyId: DEFAULT_CLOUD_CONFIG.r2AccessKeyId,
-      r2SecretAccessKey: DEFAULT_CLOUD_CONFIG.r2SecretAccessKey,
     };
   } catch {
     return DEFAULT_CLOUD_CONFIG;

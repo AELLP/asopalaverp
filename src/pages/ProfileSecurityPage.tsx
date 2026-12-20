@@ -232,19 +232,12 @@ export const ProfileSecurityPage: React.FC = () => {
         return;
       }
 
-      const { data: dbUser, error: dbErr } = await supabase
-        .from('app_users')
-        .select('password_hash')
-        .eq('id', user.id)
-        .maybeSingle();
+      const { data: rpcVerify, error: rpcErr } = await supabase.rpc('verify_user_credentials', {
+        p_username_or_email: user.username,
+        p_plain_password: currentPassword,
+      });
 
-      const storedHash = dbUser?.password_hash || (user as any).password_hash;
-      const isCurrentValid =
-        Boolean(storedHash) &&
-        (storedHash.startsWith('$2a$') || storedHash.startsWith('$2b$') || storedHash.startsWith('$2y$')) &&
-        bcrypt.compareSync(currentPassword, storedHash);
-
-      if (dbErr || !isCurrentValid) {
+      if (rpcErr || !rpcVerify?.success) {
         setSecurityError('Current password is incorrect.');
         return;
       }
@@ -306,12 +299,33 @@ export const ProfileSecurityPage: React.FC = () => {
           updatePayload.password_hash = hashedPassword;
         }
 
-        await erpService.saveAppUser(
-          updatePayload,
-          true,
-          `${user.first_name} ${user.last_name}`.trim(),
-          user.role_code
-        );
+        let savedViaRpc = false;
+        try {
+          const { data: rpcSec, error: rpcSecErr } = await supabase.rpc('change_user_security_credentials_atomic', {
+            p_user_id: user.id,
+            p_current_password: currentPassword || null,
+            p_new_password_hash: updatePayload.password_hash || null,
+            p_new_pin_hash: updatePayload.lock_pin_hash || null,
+          });
+          if (!rpcSecErr && rpcSec?.success) {
+            savedViaRpc = true;
+          } else if (!rpcSecErr && rpcSec && !rpcSec.success) {
+            throw new Error(rpcSec.message || 'Could not update credentials.');
+          }
+        } catch (rpcErr: any) {
+          if (rpcErr?.message && !rpcErr.message.includes('function') && !rpcErr.message.includes('PGRST202')) {
+            throw rpcErr;
+          }
+        }
+
+        if (!savedViaRpc) {
+          await erpService.saveAppUser(
+            updatePayload,
+            true,
+            `${user.first_name} ${user.last_name}`.trim(),
+            user.role_code
+          );
+        }
       }
 
       await logSecurityEvent({

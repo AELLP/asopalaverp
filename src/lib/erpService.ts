@@ -5,6 +5,7 @@ import { useOfflineQueue } from '@/lib/offlineQueue';
 import { useVoucherStore } from '@/store/voucherStore';
 import { useBranchStore } from '@/store/branchStore';
 import { useOverrideStore } from '@/store/overrideStore';
+import { useAuthStore } from '@/store/authStore';
 import {
   isNetworkError,
   withNetworkTimeout,
@@ -14,6 +15,12 @@ import {
   markRpcUnavailable,
 } from '@/lib/networkResilience';
 import { toPaise, fromPaise } from '@/lib/moneyMath';
+import {
+  extractAllSplitsFromVoucher,
+  generateComprehensiveVoucherCSV,
+  generateItemizedSplitCSV,
+  generateTallyExportCSV,
+} from '@/lib/exportService';
 import { idbGet, idbSet } from '@/lib/indexedDbCache';
 import { normalizeDateToYMD } from '@/lib/utils';
 import { showToast } from '@/components/ui/ToastContainer';
@@ -210,6 +217,49 @@ const ledgerMemoryCache: Record<string, { entries: WalletLedger[]; timestamp: nu
 const ledgerInFlight: Record<string, Promise<WalletLedger[]> | null> = {};
 
 class ERPService {
+  /**
+   * Calls an atomic PostgreSQL RPC with bounded adaptive timeout.
+   * Returns null ONLY when the RPC function is not deployed yet (schema-missing) or network drops,
+   * while rethrowing explicit business/validation exceptions raised inside SQL.
+   */
+  private async tryAtomicRpc<T>(
+    rpcName: string,
+    payload: Record<string, any>,
+    timeoutMs: number = 15000
+  ): Promise<T | null> {
+    if (isRpcMarkedUnavailable(rpcName)) return null;
+    try {
+      const { data, error } = await withNetworkTimeout(
+        Promise.resolve(supabase.rpc(rpcName, payload)),
+        getAdaptiveTimeoutMs(timeoutMs),
+        rpcName
+      );
+      if (!error && data !== undefined && data !== null) {
+        return data as T;
+      }
+      if (error) {
+        if (isSchemaMissingRpcError(error)) {
+          markRpcUnavailable(rpcName);
+          return null;
+        }
+        if (isNetworkError(error)) {
+          return null;
+        }
+        throw new Error(error.message || `RPC ${rpcName} failed`);
+      }
+    } catch (err: any) {
+      if (isSchemaMissingRpcError(err)) {
+        markRpcUnavailable(rpcName);
+        return null;
+      }
+      if (isNetworkError(err)) {
+        return null;
+      }
+      throw err;
+    }
+    return null;
+  }
+
   // --------------------------------------------------------------------------
   // 1. ACCOUNTING PERIODS & LOCKING
   // --------------------------------------------------------------------------
@@ -1409,416 +1459,24 @@ class ERPService {
   extractAllSplitsFromVoucher(
     voucher: ExpenseVoucher,
     customSplitsMap?: Record<string, any[]>
-  ): Array<{
-    staffName: string;
-    staffCode: string;
-    departmentName: string;
-    categoryName: string;
-    amount: number;
-    billNumber: string;
-    description: string;
-    isStaff: boolean;
-  }> {
-    if (!voucher) return [];
-
-    // 1. Direct splitsMap from voucher_splits database table
-    const mapped = customSplitsMap?.[voucher.voucher_number];
-    if (Array.isArray(mapped) && mapped.length > 0) {
-      return mapped.map((s: any) => ({
-        staffName: s.staff_name || s.staffName || s.vendor_name || s.vendorName || '',
-        staffCode: s.staff_code || s.staffCode || '',
-        departmentName: s.department_name || s.departmentName || voucher.department_name || '',
-        categoryName: s.category_name || s.categoryName || voucher.category_name || '',
-        amount: Number(s.amount) || 0,
-        billNumber: s.bill_number || s.billNumber || voucher.bill_number || '',
-        description: s.description || s.remarks || voucher.remarks || '',
-        isStaff: Boolean(s.staff_code || s.staffCode || s.staff_name || s.staffName),
-      }));
-    }
-
-    // 2. voucher.staff_splits (if explicitly stored as JSON array)
-    const staffSplits = (voucher as any).staff_splits;
-    if (Array.isArray(staffSplits) && staffSplits.length > 0) {
-      return staffSplits.map((s: any) => ({
-        staffName: s.staffName || s.staff_name || '',
-        staffCode: s.staffCode || s.staff_code || '',
-        departmentName: s.departmentName || s.department_name || voucher.department_name || '',
-        categoryName: s.categoryName || s.category_name || voucher.category_name || '',
-        amount: Number(s.amount) || 0,
-        billNumber: s.billNumber || s.bill_number || voucher.bill_number || '',
-        description: s.description || voucher.remarks || '',
-        isStaff: true,
-      }));
-    }
-
-    // 3. voucher.vendor_splits (explicitly stored multi-vendor array on Shop_Vendor vouchers)
-    if (
-      voucher.payment_type !== 'Staff_Split' &&
-      Array.isArray(voucher.vendor_splits) &&
-      voucher.vendor_splits.length > 0
-    ) {
-      return voucher.vendor_splits.map((s: any) => ({
-        staffName: s.vendor_name || s.vendorName || s.staff_name || '',
-        staffCode: s.staff_code || s.staffCode || '',
-        departmentName: s.department_name || s.departmentName || voucher.department_name || '',
-        categoryName: s.category_name || s.categoryName || voucher.category_name || '',
-        amount: Number(s.amount) || 0,
-        billNumber: s.bill_number || s.billNumber || voucher.bill_number || '',
-        description: s.description || s.remarks || voucher.remarks || '',
-        isStaff: Boolean(s.staff_code || s.staffCode),
-      }));
-    }
-
-    return [];
+  ) {
+    return extractAllSplitsFromVoucher(voucher, customSplitsMap);
   }
 
-  /**
-   * Generates a Comprehensive Master Spreadsheet CSV covering A to Z voucher data with 100% split visibility
-   */
   generateComprehensiveVoucherCSV(vouchers: ExpenseVoucher[], splitsMap?: Record<string, any[]>): string {
-    const sanitize = (str: any) => {
-      const sanitized = String(str ?? '').replace(/"/g, '""');
-      if (/^[=+\-@|\t\r]/.test(sanitized)) {
-        return `'${sanitized}`;
-      }
-      return sanitized;
-    };
-
-    const formatDisplayDate = (dateStr?: string) => {
-      if (!dateStr) return '';
-      try {
-        const parts = dateStr.slice(0, 10).split('-');
-        if (parts.length === 3 && parts[0].length === 4) {
-          return `${parts[2]}-${parts[1]}-${parts[0]}`;
-        }
-        return dateStr;
-      } catch {
-        return dateStr;
-      }
-    };
-
-    const headers = [
-      'Voucher Number',
-      'Payment Date (YYYY-MM-DD)',
-      'Payment Date (DD-MM-YYYY)',
-      'Branch Code',
-      'Branch ID',
-      'Payment Mode',
-      'Payment Type',
-      'Total Amount (INR)',
-      'Paid To (Beneficiary / Vendor)',
-      'Expense Category',
-      'Department Name',
-      'Department Code',
-      'Bill / Invoice Number',
-      'Courier Partner',
-      'Courier Tracking Number',
-      'Requested By Staff Name',
-      'Requested By Staff Code',
-      'Recorded By (Cashier)',
-      'Voucher Status',
-      'Approved By Name',
-      'Approved At',
-      'Is High Value (>10k)',
-      'Section 40A(3) Compliant',
-      'Attached Bill Photo Count',
-      'Attached Bill Photo URLs',
-      'Itemized Split Breakdown (Staff / Dept / Amount)',
-      'Particulars / Remarks',
-      'Created At Timestamp',
-    ];
-
-    const rows = vouchers.map((v) => {
-      const splits = this.extractAllSplitsFromVoucher(v, splitsMap);
-      const splitSummary = splits.length > 0
-        ? splits.map((s, i) => `${i + 1}. ${s.staffName}${s.staffCode ? ` (${s.staffCode})` : ''} [Dept: ${s.departmentName}]: INR ${s.amount}`).join(' | ')
-        : 'Single Payee';
-
-      const photoUrls = Array.isArray(v.bill_photo_urls) ? v.bill_photo_urls.filter(Boolean) : [];
-      const is40A3Ok = v.payment_method !== 'Physical_Cash' || (Number(v.total_amount) || 0) <= (v.payment_type === 'Courier' ? 35000 : 10000);
-
-      return [
-        `"${sanitize(formatVoucherNumber(v.voucher_number))}"`,
-        `"${sanitize(v.payment_date ? v.payment_date.slice(0, 10) : '')}"`,
-        `"${sanitize(formatDisplayDate(v.payment_date))}"`,
-        `"${sanitize(v.branch_code || 'ASI')}"`,
-        `"${sanitize(v.branch_id || 'Aellp-ASI')}"`,
-        `"${sanitize(v.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI')}"`,
-        `"${sanitize(v.payment_type || 'Direct')}"`,
-        Number(v.total_amount) || 0,
-        `"${sanitize(v.recipient_name)}"`,
-        `"${sanitize(v.category_name)}"`,
-        `"${sanitize(v.department_name || '')}"`,
-        `"${sanitize(v.department_code || '')}"`,
-        `"${sanitize(v.bill_number || '')}"`,
-        `"${sanitize(v.courier_partner_name || (v as any).courier_company || '')}"`,
-        `"${sanitize((v as any).tracking_number || '')}"`,
-        `"${sanitize(v.requested_by_staff_name || '')}"`,
-        `"${sanitize(v.requested_by_staff_code || '')}"`,
-        `"${sanitize(v.created_by_name || 'Cashier')}"`,
-        `"${sanitize(v.status || 'Approved')}"`,
-        `"${sanitize(v.approved_by_name || '')}"`,
-        `"${sanitize(v.approved_at || '')}"`,
-        (Number(v.total_amount) || 0) > 10000 ? 'Yes' : 'No',
-        is40A3Ok ? 'Yes (Under Limit)' : 'Notice (>Limit)',
-        photoUrls.length,
-        `"${sanitize(photoUrls.join(' ; '))}"`,
-        `"${sanitize(splitSummary)}"`,
-        `"${sanitize((v.remarks || '').replace(/\n/g, ' '))}"`,
-        `"${sanitize(v.created_at || '')}"`,
-      ].join(',');
-    });
-
-    return 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows].join('\n');
+    return generateComprehensiveVoucherCSV(vouchers, splitsMap);
   }
 
-  /**
-   * Generates a 100% Itemized Line-Level Split Schedule CSV for CA Audit & HR Payroll
-   * - Each staff member and department gets their own distinct row with exact amounts
-   */
   generateItemizedSplitCSV(vouchers: ExpenseVoucher[], splitsMap?: Record<string, any[]>): string {
-    const sanitize = (str: any) => {
-      const sanitized = String(str ?? '').replace(/"/g, '""');
-      if (/^[=+\-@|\t\r]/.test(sanitized)) {
-        return `'${sanitized}`;
-      }
-      return sanitized;
-    };
-
-    const formatDisplayDate = (dateStr?: string) => {
-      if (!dateStr) return '';
-      try {
-        const parts = dateStr.slice(0, 10).split('-');
-        if (parts.length === 3 && parts[0].length === 4) {
-          return `${parts[2]}-${parts[1]}-${parts[0]}`;
-        }
-        return dateStr;
-      } catch {
-        return dateStr;
-      }
-    };
-
-    const headers = [
-      'Voucher Number',
-      'Line #',
-      'Date (DD-MM-YYYY)',
-      'Branch Code',
-      'Payment Mode',
-      'Beneficiary / Staff Member',
-      'Staff Code',
-      'Department',
-      'Expense Category',
-      'Individual Amount (INR)',
-      'Voucher Total (INR)',
-      'Bill / Ref No',
-      'Payment Type',
-      'Recorded By',
-      'Status',
-      'Line Description / Narration',
-    ];
-
-    const allRows: string[] = [];
-
-    vouchers.forEach((v) => {
-      const splits = this.extractAllSplitsFromVoucher(v, splitsMap);
-
-      if (splits.length > 0) {
-        splits.forEach((s, idx: number) => {
-          allRows.push([
-            `"${sanitize(formatVoucherNumber(v.voucher_number))}"`,
-            idx + 1,
-            `"${sanitize(formatDisplayDate(v.payment_date))}"`,
-            `"${sanitize(v.branch_code || 'ASI')}"`,
-            `"${sanitize(v.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI')}"`,
-            `"${sanitize(s.staffName)}"`,
-            `"${sanitize(s.staffCode)}"`,
-            `"${sanitize(s.departmentName)}"`,
-            `"${sanitize(s.categoryName)}"`,
-            Number(s.amount) || 0,
-            Number(v.total_amount) || 0,
-            `"${sanitize(s.billNumber || v.bill_number || '')}"`,
-            `"${sanitize(v.payment_type || 'Split')}"`,
-            `"${sanitize(v.created_by_name || 'Cashier')}"`,
-            `"${sanitize(v.status || 'Approved')}"`,
-            `"${sanitize(s.description || v.remarks || `Staff split ${idx + 1} of ${splits.length}`)}"`,
-          ].join(','));
-        });
-      } else {
-        // Single line item
-        allRows.push([
-          `"${sanitize(formatVoucherNumber(v.voucher_number))}"`,
-          1,
-          `"${sanitize(formatDisplayDate(v.payment_date))}"`,
-          `"${sanitize(v.branch_code || 'ASI')}"`,
-          `"${sanitize(v.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI')}"`,
-          `"${sanitize(v.recipient_name)}"`,
-          `"${sanitize(v.requested_by_staff_code || '')}"`,
-          `"${sanitize(v.department_name || '')}"`,
-          `"${sanitize(v.category_name)}"`,
-          Number(v.total_amount) || 0,
-          Number(v.total_amount) || 0,
-          `"${sanitize(v.bill_number || '')}"`,
-          `"${sanitize(v.payment_type || 'Direct')}"`,
-          `"${sanitize(v.created_by_name || 'Cashier')}"`,
-          `"${sanitize(v.status || 'Approved')}"`,
-          `"${sanitize(v.remarks || '')}"`,
-        ].join(','));
-      }
-    });
-
-    return 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...allRows].join('\n');
+    return generateItemizedSplitCSV(vouchers, splitsMap);
   }
 
-  /**
-   * Generates a Master CSV (Backwards compatible alias for generateItemizedSplitCSV)
-   */
   generateMasterCSV(vouchers: ExpenseVoucher[], _categories?: any[], _departments?: any[]): string {
-    return this.generateItemizedSplitCSV(vouchers);
+    return generateItemizedSplitCSV(vouchers);
   }
 
-  /**
-   * Generates a Tally Prime CSV with Compound / Multi-Debit Ledger Entries & Exact Department Tracking
-   */
   generateTallyExportCSV(vouchers: ExpenseVoucher[], splitsMap?: Record<string, any[]>): string {
-    const headers = [
-      'Voucher Date (DD-MM-YYYY)',
-      'Voucher Type',
-      'Voucher Number',
-      'Debit Ledger (Expense Head)',
-      'Debit Amount (INR)',
-      'Credit Ledger (Payment Source)',
-      'Credit Amount (INR)',
-      'Cost Centre (Showroom Branch)',
-      'Department',
-      'Paid To (Beneficiary)',
-      'Staff Code',
-      'Bill Reference No',
-      'Payment Mode',
-      'Narration / Audit Remarks',
-    ];
-
-    const mapCategoryToDebitLedger = (category: string) => {
-      const cat = (category || '').trim().toLowerCase();
-      if (cat.includes('advance') || cat.includes('imprest')) return 'Staff Imprest & Advance A/c';
-      if (cat.includes('incentive') || cat.includes('commission') || cat.includes('target')) return 'Sales Incentive & Commission A/c';
-      if (cat.includes('stationery') || cat.includes('printing') || cat.includes('paper')) return 'Printing & Stationery A/c';
-      if (cat.includes('food') || cat.includes('welfare') || cat.includes('tea') || cat.includes('refreshment') || cat.includes('snacks')) return 'Staff Welfare & Refreshment A/c';
-      if (cat.includes('repair') || cat.includes('maintenance') || cat.includes('hardware')) return 'Repairs & Maintenance A/c';
-      if (cat.includes('courier') || cat.includes('postage') || cat.includes('dispatch') || cat.includes('parcel')) return 'Postage & Courier Expenses A/c';
-      if (cat.includes('electricity') || cat.includes('power') || cat.includes('utility') || cat.includes('water')) return 'Electricity & Utility Expenses A/c';
-      if (cat.includes('travel') || cat.includes('conveyance') || cat.includes('fuel') || cat.includes('petrol') || cat.includes('auto')) return 'Conveyance & Travel Expenses A/c';
-      if (cat.includes('housekeeping') || cat.includes('cleaning') || cat.includes('pantry') || cat.includes('sanitation')) return 'Housekeeping & Cleaning A/c';
-      if (cat.includes('marketing') || cat.includes('advertisement') || /\bad\b/.test(cat) || cat.includes('branding') || cat.includes('promotion')) return 'Advertisement & Publicity A/c';
-      return `${category || 'Expense'} A/c`;
-    };
-
-    const mapPaymentToCreditLedger = (method: string, branchCode: string) => {
-      if (method === 'Physical_Cash') {
-        return `Cash on Hand - ${branchCode || 'ASI'} A/c`;
-      }
-      return `UPI Current A/c - ${branchCode || 'ASI'}`;
-    };
-
-    const formatTallyDate = (dateStr?: string) => {
-      if (!dateStr) return '';
-      try {
-        const parts = dateStr.slice(0, 10).split('-');
-        if (parts.length === 3 && parts[0].length === 4) {
-          return `${parts[2]}-${parts[1]}-${parts[0]}`;
-        }
-        return dateStr;
-      } catch {
-        return dateStr;
-      }
-    };
-
-    // Exclude Advance_Settlement vouchers from Tally export
-    const validVouchers = vouchers.filter((v) =>
-      (v.status === 'Approved' || v.status === undefined) &&
-      v.payment_type !== 'Advance_Settlement'
-    );
-
-    const sanitizeCsvCell = (str: any) => {
-      const sanitized = String(str ?? '').replace(/"/g, '""');
-      if (/^[=+\-@|\t\r]/.test(sanitized)) {
-        return `'${sanitized}`;
-      }
-      return sanitized;
-    };
-
-    const rows: string[] = [];
-
-    validVouchers.forEach((v) => {
-      const formattedDate = formatTallyDate(v.payment_date);
-      const creditLedger = mapPaymentToCreditLedger(v.payment_method, v.branch_code);
-      const costCentre = `Showroom ${v.branch_code || 'ASI'}`;
-      const paymentModeStr = v.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI';
-      const splits = this.extractAllSplitsFromVoucher(v, splitsMap);
-
-      if (splits.length > 0) {
-        // Multi-Debit Compound Entry
-        splits.forEach((s, idx: number) => {
-          const splitCategory = s.categoryName || v.category_name;
-          const splitDebitLedger = mapCategoryToDebitLedger(splitCategory);
-          const splitPayee = s.staffName || v.recipient_name;
-          const splitCode = s.staffCode || '';
-          const splitDept = s.departmentName || v.department_name || '';
-          const splitBillRef = s.billNumber || v.bill_number || '';
-          const splitAmt = Number(s.amount) || 0;
-          const splitNarration = sanitizeCsvCell(
-            `Being payment of INR ${splitAmt} to ${splitPayee}${splitCode ? ` (${splitCode})` : ''} - Dept: ${splitDept} for ${splitCategory} (Voucher #${formatVoucherNumber(v.voucher_number)})`
-          );
-
-          rows.push([
-            `"${formattedDate}"`,
-            `"Payment"`,
-            `"${formatVoucherNumber(v.voucher_number)}"`,
-            `"${splitDebitLedger}"`,
-            splitAmt,
-            idx === 0 ? `"${creditLedger}"` : `""`,
-            idx === 0 ? Number(v.total_amount) || 0 : `""`,
-            `"${costCentre}"`,
-            `"${sanitizeCsvCell(splitDept)}"`,
-            `"${sanitizeCsvCell(splitPayee)}"`,
-            `"${sanitizeCsvCell(splitCode)}"`,
-            `"${sanitizeCsvCell(splitBillRef)}"`,
-            `"${paymentModeStr}"`,
-            `"${splitNarration}"`,
-          ].join(','));
-        });
-      } else {
-        // Standard single debit line
-        const debitLedger = mapCategoryToDebitLedger(v.category_name);
-        const payee = sanitizeCsvCell(v.recipient_name || '');
-        const staffCode = sanitizeCsvCell(v.requested_by_staff_code || '');
-        const deptName = sanitizeCsvCell(v.department_name || '');
-        const billRef = sanitizeCsvCell(v.bill_number || '');
-        const rawRemarks = v.remarks ? ` - ${v.remarks}` : '';
-        const billInfo = v.bill_number ? ` (Bill Ref: ${v.bill_number})` : '';
-        const formattedNarration = sanitizeCsvCell(
-          `Being payment of INR ${v.total_amount} made to ${v.recipient_name} for ${v.category_name}${billInfo}${rawRemarks}`
-        );
-
-        rows.push([
-          `"${formattedDate}"`,
-          `"Payment"`,
-          `"${formatVoucherNumber(v.voucher_number)}"`,
-          `"${debitLedger}"`,
-          Number(v.total_amount) || 0,
-          `"${creditLedger}"`,
-          Number(v.total_amount) || 0,
-          `"${costCentre}"`,
-          `"${deptName}"`,
-          `"${payee}"`,
-          `"${staffCode}"`,
-          `"${billRef}"`,
-          `"${paymentModeStr}"`,
-          `"${formattedNarration}"`,
-        ].join(','));
-      }
-    });
-
-    return 'data:text/csv;charset=utf-8,\uFEFF' + [headers.join(','), ...rows].join('\n');
+    return generateTallyExportCSV(vouchers, splitsMap);
   }
 
   async checkDuplicateBill(
@@ -2533,8 +2191,7 @@ class ERPService {
     // We also re-fetch the voucher's live status so we don't approve an already-voided voucher.
     let verifiedApproverRole = approverRole;
     try {
-      // Look up the approver's live role from the DB using their username (stored in approverName or from authStore)
-      const { useAuthStore } = await import('@/store/authStore');
+      // Look up the approver's live role from the DB using their ID
       const authUser = useAuthStore.getState().user;
       if (authUser?.id) {
         const { data: dbUser } = await supabase
@@ -2556,6 +2213,28 @@ class ERPService {
 
     if (!isPrivilegedAdminRole(verifiedApproverRole) && verifiedApproverRole !== 'Store_Manager') {
       throw new Error('Only Super Admin, Admin, or Store Manager can approve high-value vouchers.');
+    }
+
+    const allowNegative = useOverrideStore.getState().isNegativeWalletAllowed();
+    const atomicApprove = await this.tryAtomicRpc<{ voucher: ExpenseVoucher; new_balance: number }>(
+      'approve_expense_voucher_atomic',
+      {
+        p_voucher_number: voucher.voucher_number,
+        p_approver_name: approverName,
+        p_approver_role: verifiedApproverRole,
+        p_allow_negative: allowNegative,
+      }
+    );
+    if (atomicApprove?.voucher) {
+      await this.getBranchWallet(voucher.branch_id, true);
+      useVoucherStore.getState().updateVoucherLocally(atomicApprove.voucher);
+      useVoucherStore.getState().invalidateVouchers(voucher.branch_id);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'UPDATE', voucher: atomicApprove.voucher } }));
+        window.dispatchEvent(new Event('asopalav:wallet-updated'));
+        window.dispatchEvent(new Event('asopalav:ledger-updated'));
+      }
+      return atomicApprove.voucher;
     }
 
     // 1. Deduct from Branch Wallet
@@ -2841,6 +2520,42 @@ class ERPService {
 
     if (verifiedStatus === 'Voided') {
       throw new Error(`Voucher #${voucher.voucher_number} is already voided/cancelled.`);
+    }
+
+    const atomicVoid = await this.tryAtomicRpc<{ voucher: ExpenseVoucher; refunded: boolean }>(
+      'void_expense_voucher_atomic',
+      {
+        p_voucher_number: voucher.voucher_number,
+        p_reason: reason,
+        p_user_name: userName,
+        p_user_role: userRole,
+        p_cash_returned: cashReturnedToDrawer,
+        p_is_archive_delete: false,
+      }
+    );
+    if (atomicVoid?.voucher) {
+      if (atomicVoid.refunded) {
+        await this.getBranchWallet(voucher.branch_id, true);
+      }
+      useNotificationStore.getState().addNotification({
+        title: 'Voucher Cancelled / Voided',
+        message: atomicVoid.refunded
+          ? `Bill #${voucher.voucher_number} (₹${Number(voucher.total_amount).toLocaleString('en-IN')}) voided by ${userName}. Balance refunded to ${voucher.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI'} wallet.`
+          : `Past-day bill #${voucher.voucher_number} (₹${Number(voucher.total_amount).toLocaleString('en-IN')}) voided by ${userName} and moved to Admin Deleted/Voided Vault.`,
+        type: 'system',
+        target_roles: ['Super_Admin', 'Store_Manager', 'Auditor'],
+        branch_id: voucher.branch_id,
+        reference_id: voucher.voucher_number,
+        amount: voucher.total_amount,
+      });
+      useVoucherStore.getState().updateVoucherLocally(atomicVoid.voucher);
+      useVoucherStore.getState().invalidateVouchers(voucher.branch_id);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'UPDATE', voucher: atomicVoid.voucher } }));
+        window.dispatchEvent(new Event('asopalav:wallet-updated'));
+        window.dispatchEvent(new Event('asopalav:ledger-updated'));
+      }
+      return;
     }
 
     // 1. Update status
@@ -3316,8 +3031,44 @@ class ERPService {
     }
     this.invalidateVoucherSplits(voucher.voucher_number);
     const todayStr = format(new Date(), 'yyyy-MM-dd');
-    const vDate = (voucher.payment_date || voucher.created_at || '').slice(0, 10);
+    const vDate = normalizeDateToYMD(voucher.payment_date || voucher.created_at || '');
     const isTodayVoucher = vDate === todayStr;
+
+    const atomicDelete = await this.tryAtomicRpc<{ voucher: ExpenseVoucher; refunded: boolean }>(
+      'void_expense_voucher_atomic',
+      {
+        p_voucher_number: voucher.voucher_number,
+        p_reason: reason,
+        p_user_name: userName,
+        p_user_role: userRole,
+        p_cash_returned: cashReturnedToDrawer,
+        p_is_archive_delete: true,
+      }
+    );
+    if (atomicDelete?.voucher) {
+      if (atomicDelete.refunded) {
+        await this.getBranchWallet(voucher.branch_id, true);
+      }
+      useNotificationStore.getState().addNotification({
+        title: 'Voucher Deleted (Moved to Admin Vault)',
+        message: atomicDelete.refunded
+          ? `Bill #${voucher.voucher_number} (₹${Number(voucher.total_amount).toLocaleString('en-IN')}) deleted by ${userName}. Balance refunded to ${voucher.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI'} drawer.`
+          : `Bill #${voucher.voucher_number} (₹${Number(voucher.total_amount).toLocaleString('en-IN')}) deleted by ${userName} and archived in Admin Deleted Vault.`,
+        type: 'system',
+        target_roles: ['Super_Admin', 'Auditor'],
+        branch_id: voucher.branch_id,
+        reference_id: voucher.voucher_number,
+        amount: voucher.total_amount,
+      });
+      useVoucherStore.getState().updateVoucherLocally(atomicDelete.voucher);
+      useVoucherStore.getState().invalidateVouchers(voucher.branch_id);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'UPDATE', voucher: atomicDelete.voucher } }));
+        window.dispatchEvent(new Event('asopalav:wallet-updated'));
+        window.dispatchEvent(new Event('asopalav:ledger-updated'));
+      }
+      return;
+    }
 
     // Verify true DB status to prevent double wallet refund if already voided
     let verifiedStatus: ExpenseVoucher['status'] = voucher.status;
@@ -3445,6 +3196,39 @@ class ERPService {
     }
     if (!reason || reason.trim().length < 3) {
       throw new Error('Restoration reason is mandatory (minimum 3 characters).');
+    }
+
+    const atomicRestore = await this.tryAtomicRpc<{ voucher: ExpenseVoucher; deducted: boolean }>(
+      'restore_voided_voucher_atomic',
+      {
+        p_voucher_number: voucher.voucher_number,
+        p_reason: reason.trim(),
+        p_user_name: userName,
+        p_user_role: userRole,
+        p_allow_negative: useOverrideStore.getState().isNegativeWalletAllowed(),
+      }
+    );
+    if (atomicRestore?.voucher) {
+      if (atomicRestore.deducted) {
+        await this.getBranchWallet(voucher.branch_id, true);
+      }
+      useNotificationStore.getState().addNotification({
+        title: 'Voucher Restored',
+        message: `Bill #${voucher.voucher_number} (₹${Number(voucher.total_amount).toLocaleString('en-IN')}) was restored by ${userName}.`,
+        type: 'system',
+        target_roles: ['Super_Admin', 'Store_Manager', 'Auditor'],
+        branch_id: voucher.branch_id,
+        reference_id: voucher.voucher_number,
+        amount: voucher.total_amount,
+      });
+      useVoucherStore.getState().updateVoucherLocally(atomicRestore.voucher);
+      useVoucherStore.getState().invalidateVouchers(voucher.branch_id);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('asopalav:vouchers-updated', { detail: { action: 'UPDATE', voucher: atomicRestore.voucher } }));
+        window.dispatchEvent(new Event('asopalav:wallet-updated'));
+        window.dispatchEvent(new Event('asopalav:ledger-updated'));
+      }
+      return atomicRestore.voucher;
     }
 
     const { data: liveVoucher, error: fetchErr } = await supabase
@@ -3658,6 +3442,28 @@ class ERPService {
     if (!params.amount || params.amount <= 0) {
       throw new Error('Float top-up amount must be a positive number greater than zero.');
     }
+
+    const atomicFloat = await this.tryAtomicRpc<FloatAllocation>(
+      'create_float_topup_atomic',
+      {
+        p_branch_id: params.branchId,
+        p_branch_code: params.branchCode,
+        p_wallet_type: params.walletType,
+        p_amount: params.amount,
+        p_reference_notes: params.referenceNotes || 'Head Office Imprest Inflow',
+        p_authorized_by_name: params.authorizedByName,
+        p_received_by_name: params.receivedByName,
+        p_created_at: params.createdAt ? new Date(params.createdAt).toISOString() : null,
+      }
+    );
+    if (atomicFloat) {
+      await this.getBranchWallet(params.branchId, true);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('asopalav:ledger-updated'));
+        window.dispatchEvent(new Event('asopalav:wallet-updated'));
+      }
+      return atomicFloat;
+    }
     const allocNumber = `FLT-${Date.now().toString().slice(-6)}`;
     const recordTimestamp = params.createdAt ? new Date(params.createdAt).toISOString() : new Date().toISOString();
     const fullAllocation: FloatAllocation = {
@@ -3762,6 +3568,27 @@ class ERPService {
     }
 
     // 1. Fetch current float allocation record
+    const atomicFloatEdit = await this.tryAtomicRpc<{ success: boolean; new_balance: number }>(
+      'update_float_allocation_atomic',
+      {
+        p_allocation_number: params.allocationNumber,
+        p_branch_id: params.branchId,
+        p_new_amount: params.newAmount,
+        p_reference_notes: params.referenceNotes !== undefined ? params.referenceNotes.trim() : null,
+        p_reason: params.reason,
+        p_user_name: params.userName,
+        p_user_role: params.userRole,
+      }
+    );
+    if (atomicFloatEdit?.success) {
+      await this.getBranchWallet(params.branchId, true);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('asopalav:ledger-updated'));
+        window.dispatchEvent(new Event('asopalav:wallet-updated'));
+      }
+      return;
+    }
+
     const { data: floatRec, error: fErr } = await supabase
       .from('float_allocations')
       .select('*')
@@ -4328,6 +4155,41 @@ class ERPService {
     }
 
     const updatedProofs = [...target.settlement_proofs, ...params.settlementProofs];
+
+    // 0. Try Atomic PostgreSQL Settlement RPC
+    const atomicSettle = await this.tryAtomicRpc<{ advance: StaffAdvance; new_cash_balance: number }>(
+      'settle_staff_advance_atomic',
+      {
+        p_advance_id: target.id,
+        p_receipt_number: params.receiptNumber,
+        p_branch_id: params.branchId,
+        p_branch_code: params.branchCode,
+        p_staff_code: params.staffCode,
+        p_bills_amount: params.billsSubmittedAmount,
+        p_cash_returned_amount: params.cashReturnedAmount,
+        p_settlement_proofs: params.settlementProofs || [],
+        p_user_name: params.userName,
+        p_user_role: params.userRole,
+      }
+    );
+    if (atomicSettle?.advance) {
+      const mergedList = advances.map((a) => (a.id === atomicSettle.advance.id ? atomicSettle.advance : a));
+      try {
+        localStorage.setItem(`asopalav_advances_${params.branchId}`, JSON.stringify(mergedList));
+      } catch {}
+      if (params.cashReturnedAmount > 0) {
+        await this.getBranchWallet(params.branchId, true);
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('asopalav:advances-updated'));
+        window.dispatchEvent(new Event('asopalav:wallet-updated'));
+        window.dispatchEvent(new Event('asopalav:ledger-updated'));
+        if (params.billsSubmittedAmount > 0) {
+          window.dispatchEvent(new Event('asopalav:vouchers-updated'));
+        }
+      }
+      return atomicSettle.advance;
+    }
 
     // 1. If cash was returned, credit Cash Wallet
     if (params.cashReturnedAmount > 0) {
@@ -6206,7 +6068,7 @@ class ERPService {
     try {
       const { data } = await supabase
         .from('app_users')
-        .select('*')
+        .select('id, username, first_name, last_name, email, avatar_url, role_code, assigned_branches, avatar_initials, theme_preference, is_active, staff_code, created_at, updated_at')
         .order('created_at', { ascending: true });
       if (data && data.length > 0) {
         users = data.map((u: any) => {

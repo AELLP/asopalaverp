@@ -24,8 +24,6 @@ import {
 import { useBrandStore } from '@/store/brandStore';
 import { animateErrorBanner } from '@/lib/animations';
 import { logSecurityEvent } from '@/lib/audit';
-
-import bcrypt from 'bcryptjs';
 import { showToast } from '@/components/ui/ToastContainer';
 
 export const LoginPage: React.FC = () => {
@@ -112,20 +110,58 @@ export const LoginPage: React.FC = () => {
             if (rpcAuth.success && rpcAuth.user) {
               setFailedAttemptsP(0);
               setLockoutUntilP(null);
-              await login(rpcAuth.user);
+              logSecurityEvent({
+                userName: `${rpcAuth.user.first_name || ''} ${rpcAuth.user.last_name || ''}`.trim() || cleanUser,
+                userRole: rpcAuth.user.role_code || 'Cashier',
+                actionType: 'User_Login' as any,
+                targetEntity: 'app_users',
+                targetIdentifier: rpcAuth.user.username || cleanUser,
+                eventDescription: `User @${rpcAuth.user.username || cleanUser} authenticated via secure server RPC`,
+                justification: 'Interactive terminal login',
+              });
               showToast({
                 type: 'success',
                 title: `Welcome, ${rpcAuth.user.first_name || rpcAuth.user.username}!`,
                 message: `Signed in to Asopalav ERP (${rpcAuth.user.role_code || 'User'})`,
               });
+              await login(rpcAuth.user);
+              useUIStore.getState().setActivePage('dashboard', true);
               setIsLoading(false);
               return;
-            } else if (rpcAuth.message && rpcAuth.message.includes('deactivated')) {
+            }
+
+            if (rpcAuth.message && rpcAuth.message.includes('deactivated')) {
               setError(rpcAuth.message);
               showToast({ type: 'error', title: 'Account Deactivated', message: rpcAuth.message });
               setIsLoading(false);
               return;
             }
+
+            // Server RPC explicitly rejected credentials — never fall back to fetching password hashes client-side
+            const newAttempts = failedAttempts + 1;
+            setFailedAttemptsP(newAttempts);
+            if (newAttempts >= 5) {
+              const lockDuration = Math.min(30 * Math.pow(2, Math.floor(newAttempts / 5) - 1), 300) * 1000;
+              setLockoutUntilP(Date.now() + lockDuration);
+            }
+            const errMsg = rpcAuth.message || 'Invalid username or password. Please verify your credentials.';
+            setError(errMsg);
+            showToast({
+              type: 'error',
+              title: 'Login Failed',
+              message: errMsg,
+            });
+            setIsLoading(false);
+            logSecurityEvent({
+              userName: cleanUser,
+              userRole: 'Anonymous',
+              actionType: 'Login_Failure' as any,
+              targetEntity: 'app_users',
+              targetIdentifier: cleanUser,
+              eventDescription: `Failed login attempt for @${cleanUser}: Invalid credentials`,
+              justification: 'Authentication failure',
+            });
+            return;
           } else if (rpcAuthErr) {
             if (isNetworkError(rpcAuthErr)) {
               rpcNetworkFailure = true;
@@ -142,168 +178,27 @@ export const LoginPage: React.FC = () => {
         }
       }
 
-      // 1. Fallback User Query with Slow-Internet-Safe Timeout (12s-20s)
-      const queryPromise = supabase
-        .from('app_users')
-        .select('id, username, first_name, last_name, email, avatar_url, role_code, assigned_branches, avatar_initials, theme_preference, is_active, password_hash, lock_pin_hash')
-        .or(`username.eq.${cleanUser},email.eq.${cleanUser}`)
-        .limit(1);
-
-      const loginTimeoutMs = getAdaptiveTimeoutMs(12000);
-      const timeoutPromise = new Promise<{ data: any[] | null; error: any }>((resolve) =>
-        setTimeout(() => resolve({ data: null, error: new Error('Network Timeout') }), loginTimeoutMs)
-      );
-
-      const { data: dbUsers, error: dbError } = await Promise.race([queryPromise, timeoutPromise]);
-
-      if (dbError) {
-        if (isNetworkError(dbError) || rpcNetworkFailure) {
-          const msg =
-            typeof navigator !== 'undefined' && !navigator.onLine
-              ? 'You appear to be offline. Please reconnect to sign in.'
-              : 'Slow or unstable internet: Could not reach the authentication server in time. Please try again.';
-          setError(msg);
-          showToast({
-            type: 'warning',
-            title: 'Connection Issue',
-            message: msg,
-          });
-          setIsLoading(false);
-          return;
-        }
-        console.warn('User query issue:', dbError);
-      }
-
-      // Pick exact username/email match if multiple returned, otherwise first candidate
-      let dbUser: any = null;
-      if (dbUsers && dbUsers.length > 0) {
-        dbUser =
-          dbUsers.find(
-            (u: any) =>
-              u.username.toLowerCase() === cleanUser ||
-              (u.email && u.email.toLowerCase() === cleanUser)
-          ) || dbUsers[0];
-      }
-
-      // 2. Strict Password Verification (Bcrypt + constant-time comparison)
-      const DUMMY_HASH = '$2a$10$abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklmnopqr';
-      const verifyCredential = (plain: string, storedHash?: string | null): boolean => {
-        if (!storedHash || !plain) return false;
-        if (storedHash.startsWith('$2a$') || storedHash.startsWith('$2b$') || storedHash.startsWith('$2y$')) {
-          try {
-            return bcrypt.compareSync(plain, storedHash);
-          } catch {
-            return false;
-          }
-        }
-        return false;
-      };
-
-      if (!dbUser) {
-        try { bcrypt.compareSync(cleanPass, DUMMY_HASH); } catch {}
-
-        const newAttempts = failedAttempts + 1;
-        setFailedAttemptsP(newAttempts);
-        if (newAttempts >= 5) {
-          const lockDuration = Math.min(30 * Math.pow(2, Math.floor(newAttempts / 5) - 1), 300) * 1000;
-          setLockoutUntilP(Date.now() + lockDuration);
-        }
-        setError('Invalid username or password. Please verify your credentials.');
+      if (rpcNetworkFailure) {
+        const msg =
+          typeof navigator !== 'undefined' && !navigator.onLine
+            ? 'You appear to be offline. Please reconnect to sign in.'
+            : 'Slow or unstable internet: Could not reach the authentication server in time. Please try again.';
+        setError(msg);
         showToast({
-          type: 'error',
-          title: 'Login Failed',
-          message: 'Invalid username or password. Please check your credentials.',
-        });
-        setIsLoading(false);
-        logSecurityEvent({
-          userName: cleanUser,
-          userRole: 'Anonymous',
-          actionType: 'Login_Failure' as any,
-          targetEntity: 'app_users',
-          targetIdentifier: cleanUser,
-          eventDescription: `Failed login attempt: Account '${cleanUser}' not found`,
-          justification: 'Authentication failure',
-        });
-        return;
-      }
-
-      if (dbUser.is_active === false) {
-        setError('This account has been deactivated. Please contact your Store Administrator.');
-        showToast({
-          type: 'error',
-          title: 'Account Deactivated',
-          message: 'This account has been deactivated. Please contact your Store Administrator.',
+          type: 'warning',
+          title: 'Connection Issue',
+          message: msg,
         });
         setIsLoading(false);
         return;
       }
 
-      const isValid = verifyCredential(cleanPass, dbUser.password_hash);
-
-      if (!isValid) {
-        const newAttempts = failedAttempts + 1;
-        setFailedAttemptsP(newAttempts);
-        if (newAttempts >= 5) {
-          const lockDuration = Math.min(30 * Math.pow(2, Math.floor(newAttempts / 5) - 1), 300) * 1000;
-          setLockoutUntilP(Date.now() + lockDuration);
-        }
-        setError('Invalid username or password. Please verify your credentials.');
-        showToast({
-          type: 'error',
-          title: 'Login Failed',
-          message: 'Invalid username or password. Please check your credentials.',
-        });
-        setIsLoading(false);
-        logSecurityEvent({
-          userName: `${dbUser.first_name || ''} ${dbUser.last_name || ''}`.trim() || cleanUser,
-          userRole: dbUser.role_code || 'Cashier',
-          actionType: 'Login_Failure' as any,
-          targetEntity: 'app_users',
-          targetIdentifier: cleanUser,
-          eventDescription: `Failed login attempt for user @${cleanUser}: Incorrect password`,
-          justification: 'Invalid credential provided',
-        });
-        return;
-      }
-
-      // 3. Successful Authentication
-      setFailedAttemptsP(0);
-      setLockoutUntilP(null);
-      const normalizedRole = dbUser.role_code === 'Showroom_Cashier' ? 'Cashier' : (dbUser.role_code || 'Cashier');
-      const userPayload = {
-        id: dbUser.id,
-        username: dbUser.username,
-        first_name: dbUser.first_name,
-        last_name: dbUser.last_name,
-        email: dbUser.email || undefined,
-        avatar_url: dbUser.avatar_url || undefined,
-        role_code: normalizedRole,
-        assigned_branches: Array.isArray(dbUser.assigned_branches) ? dbUser.assigned_branches : ['*'],
-        avatar_initials:
-          dbUser.avatar_initials ||
-          `${dbUser.first_name?.[0] || ''}${dbUser.last_name?.[0] || ''}`.toUpperCase(),
-        theme_preference: dbUser.theme_preference || 'Dark',
-        is_active: dbUser.is_active ?? true,
-      };
-
-      logSecurityEvent({
-        userName: `${userPayload.first_name} ${userPayload.last_name}`.trim(),
-        userRole: userPayload.role_code,
-        actionType: 'User_Login' as any,
-        targetEntity: 'app_users',
-        targetIdentifier: userPayload.username,
-        eventDescription: `User @${userPayload.username} authenticated successfully`,
-        justification: 'Interactive terminal login',
-      });
-
+      setError('Authentication service is temporarily unavailable. Verify database RPC configuration.');
       showToast({
-        type: 'success',
-        title: 'Welcome Back!',
-        message: `Logged in as ${userPayload.first_name} ${userPayload.last_name || ''} (${userPayload.role_code}).`,
+        type: 'error',
+        title: 'Authentication Unavailable',
+        message: 'Could not verify credentials securely on the server. Please try again.',
       });
-
-      await login(userPayload);
-      useUIStore.getState().setActivePage('dashboard', true);
     } catch (err: any) {
       console.error('Auth error:', err);
       setError('An error occurred during authentication. Please try again.');
