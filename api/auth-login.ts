@@ -1,4 +1,4 @@
-import bcrypt from 'bcryptjs';
+import { issueSessionToken } from './_authToken';
 
 export interface AuthLoginPayload {
   username: string;
@@ -18,9 +18,9 @@ function getServerSupabaseEnv(env: Record<string, string | undefined>) {
 }
 
 /**
- * Server-side bcrypt credential verification fallback for `$2b$` hashes when
- * Postgres pgcrypto `verify_user_credentials` rejects `$2b$` salts.
- * Strips password_hash and lock_pin_hash before returning to the browser.
+ * Server-side authentication endpoint backed by PostgreSQL SECURITY DEFINER RPC `verify_user_credentials`.
+ * Verifies credentials without ever selecting or exposing password_hash/lock_pin_hash over REST,
+ * and mints an HMAC-signed session token + HttpOnly cookie required by /api/r2-presign.
  */
 export async function processAuthLogin(
   body: AuthLoginPayload,
@@ -38,18 +38,22 @@ export async function processAuthLogin(
     return { status: 500, json: { success: false, message: 'Server Supabase configuration missing.' } };
   }
 
-  const filter = `or=(username.ilike.${encodeURIComponent(cleanUser)},email.ilike.${encodeURIComponent(cleanUser)})`;
-  const select = 'id,username,first_name,last_name,email,avatar_url,role_code,assigned_branches,avatar_initials,theme_preference,is_active,password_hash';
   let res: Response | null = null;
   let lastErr: any = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      res = await fetch(`${url}/rest/v1/app_users?${filter}&select=${select}&limit=5`, {
+      res = await fetch(`${url}/rest/v1/rpc/verify_user_credentials`, {
+        method: 'POST',
         headers: {
           apikey: key,
           Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
           Accept: 'application/json',
         },
+        body: JSON.stringify({
+          p_username_or_email: cleanUser,
+          p_plain_password: cleanPass,
+        }),
         signal: AbortSignal.timeout(10000),
       });
       if (res.ok || res.status < 500) break;
@@ -66,59 +70,29 @@ export async function processAuthLogin(
     return { status: res.status, json: { success: false, message: 'Authentication server error.' } };
   }
 
-  const users = (await res.json()) as any[];
-  const matched = Array.isArray(users)
-    ? users.find(
-        (u) =>
-          String(u?.username || '').toLowerCase() === cleanUser ||
-          String(u?.email || '').toLowerCase() === cleanUser
-      ) || users[0]
-    : null;
-
-  const DUMMY_HASH = '$2a$10$abcdefghijklmnopqrstuvwxyz1234567890abcdefghijklmnopqr';
-  if (!matched) {
-    try { bcrypt.compareSync(cleanPass, DUMMY_HASH); } catch {}
-    return { status: 200, json: { success: false, message: 'Invalid username or password.' } };
-  }
-
-  if (matched.is_active === false) {
+  const rpcResult = (await res.json()) as { success?: boolean; user?: any; message?: string };
+  if (!rpcResult?.success || !rpcResult?.user) {
     return {
       status: 200,
-      json: { success: false, message: 'Account is deactivated. Contact Store Administrator.' },
+      json: {
+        success: false,
+        message: rpcResult?.message || 'Invalid username or password.',
+      },
     };
   }
 
-  let isValid = false;
-  const storedHash = String(matched.password_hash || '');
-  if (storedHash.startsWith('$2a$') || storedHash.startsWith('$2b$') || storedHash.startsWith('$2y$')) {
-    try {
-      isValid = bcrypt.compareSync(cleanPass, storedHash);
-    } catch {
-      isValid = false;
-    }
-  }
-
-  if (!isValid) {
-    return { status: 200, json: { success: false, message: 'Invalid username or password.' } };
-  }
+  const safeUser = {
+    ...rpcResult.user,
+    role_code: rpcResult.user.role_code === 'Showroom_Cashier' ? 'Cashier' : rpcResult.user.role_code,
+  };
+  const token = issueSessionToken(safeUser, env);
 
   return {
     status: 200,
     json: {
       success: true,
-      user: {
-        id: matched.id,
-        username: matched.username,
-        first_name: matched.first_name,
-        last_name: matched.last_name,
-        email: matched.email,
-        avatar_url: matched.avatar_url,
-        avatar_initials: matched.avatar_initials,
-        role_code: matched.role_code === 'Showroom_Cashier' ? 'Cashier' : matched.role_code,
-        assigned_branches: matched.assigned_branches,
-        theme_preference: matched.theme_preference,
-        is_active: matched.is_active,
-      },
+      token,
+      user: safeUser,
     },
   };
 }
@@ -132,6 +106,13 @@ export default async function handler(req: any, res: any) {
   try {
     const body: AuthLoginPayload = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
     const result = await processAuthLogin(body, process.env);
+    if (result.status === 200 && result.json?.success && result.json?.token) {
+      const isHttps = String(req.headers?.['x-forwarded-proto'] || '').includes('https');
+      res.setHeader(
+        'Set-Cookie',
+        `asopalav_session=${encodeURIComponent(result.json.token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${isHttps ? '; Secure' : ''}`
+      );
+    }
     res.status(result.status).json(result.json);
   } catch (err: any) {
     res.status(500).json({ success: false, message: err?.message || 'Authentication error.' });

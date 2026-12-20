@@ -5849,7 +5849,7 @@ class ERPService {
           .from('app_users')
           .update(dataPayload)
           .eq('id', id)
-          .select();
+          .select('id, username, role_code');
 
         if (updateErr) {
           throw updateErr;

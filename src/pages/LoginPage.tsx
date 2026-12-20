@@ -93,10 +93,34 @@ export const LoginPage: React.FC = () => {
       let rpcNetworkFailure = false;
 
       // 0. Primary Secure Server-Side Verification (Zero Hash Leakage)
-      // Tries PostgreSQL RPC first, then Vercel/server /api/auth-login for $2b$ bcrypt hashes.
-      let authResponse: { success: boolean; user?: any; message?: string } | null = null;
+      // Prefer /api/auth-login first so Vercel/dev issues the signed API session token + HttpOnly cookie,
+      // falling back to PostgreSQL verify_user_credentials RPC when static-only or /api is unavailable.
+      let authResponse: { success: boolean; user?: any; token?: string | null; message?: string } | null = null;
 
-      if (!isRpcMarkedUnavailable('verify_user_credentials')) {
+      try {
+        const apiRes = await withNetworkTimeout(
+          fetch('/api/auth-login', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: cleanUser, password: cleanPass }),
+          }),
+          getAdaptiveTimeoutMs(12000),
+          'Auth Login API'
+        );
+        if (apiRes.ok) {
+          const apiJson = await apiRes.json();
+          if (apiJson && typeof apiJson.success === 'boolean') {
+            authResponse = apiJson;
+          }
+        }
+      } catch (apiEx) {
+        if (isNetworkError(apiEx)) {
+          rpcNetworkFailure = true;
+        }
+      }
+
+      if (!authResponse && !isRpcMarkedUnavailable('verify_user_credentials')) {
         try {
           const { data: rpcAuth, error: rpcAuthErr } = await withNetworkTimeout(
             Promise.resolve(
@@ -111,6 +135,7 @@ export const LoginPage: React.FC = () => {
 
           if (!rpcAuthErr && rpcAuth) {
             authResponse = rpcAuth;
+            rpcNetworkFailure = false;
           } else if (rpcAuthErr) {
             if (isNetworkError(rpcAuthErr)) {
               rpcNetworkFailure = true;
@@ -127,33 +152,11 @@ export const LoginPage: React.FC = () => {
         }
       }
 
-      // If Postgres pgcrypto failed on a $2b$ hash or RPC was skipped, verify via server /api/auth-login (zero hash sent to client)
-      if (!rpcNetworkFailure && (!authResponse || (!authResponse.success && !(authResponse.message || '').includes('deactivated')))) {
-        try {
-          const apiRes = await withNetworkTimeout(
-            fetch('/api/auth-login', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ username: cleanUser, password: cleanPass }),
-            }),
-            getAdaptiveTimeoutMs(12000),
-            'Auth Login API'
-          );
-          if (apiRes.ok) {
-            const apiJson = await apiRes.json();
-            if (apiJson && typeof apiJson.success === 'boolean') {
-              authResponse = apiJson;
-            }
-          }
-        } catch (apiEx) {
-          if (!authResponse && isNetworkError(apiEx)) {
-            rpcNetworkFailure = true;
-          }
-        }
-      }
-
       if (authResponse) {
         if (authResponse.success && authResponse.user) {
+          if (typeof window !== 'undefined' && authResponse.token) {
+            try { sessionStorage.setItem('asopalav_api_token', authResponse.token); } catch {}
+          }
           setFailedAttemptsP(0);
           setLockoutUntilP(null);
           logSecurityEvent({

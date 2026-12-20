@@ -130,12 +130,17 @@ export async function uploadToR2(
     fileExt = fileName ? fileName.split('.').pop() || 'webp' : 'webp';
   }
 
-  // 1. Request short-lived server-signed PUT URL
+  // 1. Request short-lived server-signed PUT URL (requires authenticated session token/cookie)
+  const apiToken = typeof window !== 'undefined' ? sessionStorage.getItem('asopalav_api_token') : null;
+  const authHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiToken) authHeaders.Authorization = `Bearer ${apiToken}`;
+
   const presignRes = await fetchWithTimeoutAndRetry(
     '/api/r2-presign',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: authHeaders,
       body: JSON.stringify({ action: 'put', folder, ext: fileExt }),
     },
     {
@@ -145,6 +150,10 @@ export async function uploadToR2(
       baseDelayMs: 600,
     }
   );
+
+  if (presignRes.status === 401) {
+    throw new Error('Upload session expired. Please sign out and log back in to upload receipt photos.');
+  }
 
   if (!presignRes.ok) {
     const errText = await presignRes.text();
@@ -199,11 +208,16 @@ export async function deleteFromR2(urlOrKey: string): Promise<boolean> {
   }
 
   try {
+    const apiToken = typeof window !== 'undefined' ? sessionStorage.getItem('asopalav_api_token') : null;
+    const authHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiToken) authHeaders.Authorization = `Bearer ${apiToken}`;
+
     const res = await fetchWithTimeoutAndRetry(
       '/api/r2-presign',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: authHeaders,
         body: JSON.stringify({ action: 'delete', key }),
       },
       {

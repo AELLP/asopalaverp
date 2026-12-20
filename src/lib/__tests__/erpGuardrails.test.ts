@@ -6,6 +6,7 @@ import { calculateDailyCashBalances } from '@/lib/dailyCashBalance';
 import { sanitizeCsvCell, generateComprehensiveVoucherCSV, generateTallyExportCSV } from '@/lib/exportService';
 import { normalizeBranchCode, normalizeBranchId, normalizeDateToYMD } from '@/lib/utils';
 import { ExpenseVoucher, WalletLedger } from '@/types/database';
+import { issueSessionToken, verifySessionToken } from '../../../api/_authToken';
 
 function collectSourceFiles(dir: string): string[] {
   const out: string[] = [];
@@ -178,11 +179,11 @@ describe('Asopalav ERP — Static Security & UTC Date Guardrails', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('never reads password_hash via client Supabase REST queries', () => {
+  it('never reads password_hash or lock_pin_hash via client Supabase REST queries', () => {
     const offenders: string[] = [];
     for (const file of files) {
       const content = fs.readFileSync(file, 'utf8');
-      if (/\.select\([^)]*password_hash/.test(content)) {
+      if (/\.select\([^)]*(password_hash|lock_pin_hash)/.test(content)) {
         offenders.push(path.relative(process.cwd(), file));
       }
     }
@@ -203,5 +204,19 @@ describe('Asopalav ERP — Static Security & UTC Date Guardrails', () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it('signs and verifies HMAC API session tokens and rejects tampering', () => {
+    const mockEnv = { R2_SECRET_ACCESS_KEY: 'unit-test-signing-secret-only' };
+    const token = issueSessionToken({ id: 'USR-XALEYE', username: 'xaleye', role_code: 'Super_Admin' }, mockEnv);
+    expect(token).toBeTruthy();
+
+    const verified = verifySessionToken(token, mockEnv);
+    expect(verified?.username).toBe('xaleye');
+    expect(verified?.role_code).toBe('Super_Admin');
+
+    expect(verifySessionToken(null, mockEnv)).toBeNull();
+    expect(verifySessionToken(`${token}tampered`, mockEnv)).toBeNull();
+    expect(verifySessionToken(token, { R2_SECRET_ACCESS_KEY: 'wrong-secret' })).toBeNull();
   });
 });

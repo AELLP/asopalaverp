@@ -8,17 +8,35 @@ function localApiDevPlugin(env: Record<string, string>): Plugin {
     configureServer(server) {
       const attachJsonRoute = (
         route: string,
-        importer: () => Promise<{ handler: (body: any, envMap: Record<string, string | undefined>) => Promise<{ status: number; json: any }> }>
+        importer: () => Promise<{ handler: (body: any, envMap: Record<string, string | undefined>) => Promise<{ status: number; json: any }> }>,
+        options?: { requireAuth?: boolean }
       ) => {
         server.middlewares.use(route, async (req, res, next) => {
           if (req.method !== 'POST') return next();
           try {
+            const fullEnv = { ...process.env, ...env };
+            if (options?.requireAuth) {
+              const { extractTokenFromHeaders, verifySessionToken } = await import('./api/_authToken');
+              const token = extractTokenFromHeaders(req.headers as Record<string, string | string[] | undefined>);
+              if (!verifySessionToken(token, fullEnv)) {
+                res.statusCode = 401;
+                res.setHeader('Content-Type', 'application/json');
+                res.end(JSON.stringify({ error: 'Unauthorized: Valid signed-in session required.' }));
+                return;
+              }
+            }
             const chunks: Buffer[] = [];
             for await (const chunk of req) chunks.push(Buffer.from(chunk));
             const rawBody = Buffer.concat(chunks).toString('utf8');
             const payload = rawBody ? JSON.parse(rawBody) : {};
             const { handler } = await importer();
-            const result = await handler(payload, { ...process.env, ...env });
+            const result = await handler(payload, fullEnv);
+            if (route === '/api/auth-login' && result.status === 200 && result.json?.success && result.json?.token) {
+              res.setHeader(
+                'Set-Cookie',
+                `asopalav_session=${encodeURIComponent(result.json.token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200`
+              );
+            }
             res.statusCode = result.status;
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify(result.json));
@@ -30,10 +48,14 @@ function localApiDevPlugin(env: Record<string, string>): Plugin {
         });
       };
 
-      attachJsonRoute('/api/r2-presign', async () => {
-        const mod = await import('./api/r2-presign');
-        return { handler: mod.processR2Presign };
-      });
+      attachJsonRoute(
+        '/api/r2-presign',
+        async () => {
+          const mod = await import('./api/r2-presign');
+          return { handler: mod.processR2Presign };
+        },
+        { requireAuth: true }
+      );
       attachJsonRoute('/api/auth-login', async () => {
         const mod = await import('./api/auth-login');
         return { handler: mod.processAuthLogin };

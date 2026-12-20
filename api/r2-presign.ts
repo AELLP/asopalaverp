@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { extractTokenFromHeaders, verifySessionToken } from './_authToken';
 
 export interface R2PresignPayload {
   action: 'put' | 'delete';
@@ -160,6 +161,13 @@ export async function processR2Presign(
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method Not Allowed' });
+    return;
+  }
+
+  const token = extractTokenFromHeaders(req.headers || {});
+  const session = verifySessionToken(token, process.env);
+  if (!session) {
+    res.status(401).json({ error: 'Unauthorized: Valid signed-in session required.' });
     return;
   }
 

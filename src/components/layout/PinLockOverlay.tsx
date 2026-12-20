@@ -68,13 +68,13 @@ export const PinLockOverlay: React.FC = () => {
     inputRef.current?.focus();
   };
 
-  const triggerUnlock = (pinToTest: string) => {
+  const triggerUnlock = async (pinToTest: string) => {
     if (!pinToTest.trim()) {
       inputRef.current?.focus();
       return;
     }
 
-    const success = unlockScreen(pinToTest);
+    const success = await unlockScreen(pinToTest);
     if (!success) {
       triggerHaptic('error');
       const newAttempts = failedAttempts + 1;

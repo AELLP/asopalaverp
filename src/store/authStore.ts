@@ -152,8 +152,8 @@ interface AuthState {
   getSessionRemainingMs: () => number;
   getSessionTimeRemainingFormatted: () => string;
   lockScreen: () => void;
-  unlockScreen: (pin: string) => boolean;
-  quickSwitchCashierByPin: (pin: string, targetUserId?: string) => boolean;
+  unlockScreen: (pin: string) => Promise<boolean>;
+  quickSwitchCashierByPin: (pin: string, targetUserId?: string) => Promise<boolean>;
   updateUserPin: (userId: string, newPin: string) => void;
   loadPermissions: (roleCode: string) => Promise<void>;
   can: (permission: keyof RolePermissions) => boolean;
@@ -193,7 +193,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       try {
         const { data, error } = await supabase
           .from('app_users')
-          .select('id, username, first_name, last_name, email, avatar_url, role_code, assigned_branches, avatar_initials, theme_preference, is_active, lock_pin_hash')
+          .select('id, username, first_name, last_name, email, avatar_url, role_code, assigned_branches, avatar_initials, theme_preference, is_active')
           .eq('is_active', true)
           .order('first_name', { ascending: true });
 
@@ -204,15 +204,12 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
         if (data && data.length > 0) {
           const customPins = getCustomPins();
-          const cashiers: CashierProfile[] = data.map((u: any) => {
-            const { password_hash, ...safeUser } = u;
-            return {
-              ...safeUser,
-              avatar_url: safeUser.avatar_url || null,
-              lock_pin_hash: customPins[safeUser.id] || safeUser.lock_pin_hash || null,
-              designation_title: safeUser.role_code ? safeUser.role_code.replace(/_/g, ' ') : 'Cashier',
-            };
-          });
+          const cashiers: CashierProfile[] = data.map((u: any) => ({
+            ...u,
+            avatar_url: u.avatar_url || null,
+            lock_pin_hash: customPins[u.id] || null,
+            designation_title: u.role_code ? u.role_code.replace(/_/g, ' ') : 'Cashier',
+          }));
           set({ availableCashiers: cashiers });
 
           const currentUser = get().user;
@@ -262,6 +259,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
         localStorage.removeItem(SESSION_TIMESTAMP_KEY);
         // M-8 Security: Clear custom PINs on logout so shared terminals don't retain other users' PIN hashes
         localStorage.removeItem(PIN_STORAGE_KEY);
+        try { sessionStorage.removeItem('asopalav_api_token'); } catch {}
       }
       useUIStore.getState().setActivePage('dashboard', false);
       set({
@@ -323,13 +321,12 @@ export const useAuthStore = create<AuthState>((set, get) => {
       });
     },
 
-    unlockScreen: (pin: string) => {
+    unlockScreen: async (pin: string) => {
       const { user, selectedCashier, availableCashiers } = get();
       const target = selectedCashier || (user ? availableCashiers.find((c) => c.id === user.id) : null) || (user as CashierProfile);
       const customPins = getCustomPins();
 
-      const verifyPin = (candidatePin: string, storedHash?: string | null): boolean => {
-        // H-2 Security: Never compare plain-text PIN directly — always use bcrypt
+      const verifyLocalCustomPin = (candidatePin: string, storedHash?: string | null): boolean => {
         if (!storedHash || !candidatePin) return false;
         if (storedHash.startsWith('$2a$') || storedHash.startsWith('$2b$') || storedHash.startsWith('$2y$')) {
           try {
@@ -338,34 +335,47 @@ export const useAuthStore = create<AuthState>((set, get) => {
             return false;
           }
         }
-        // Legacy plain-text pin in DB (pre-hash era) — treat as invalid and refuse match
         return false;
       };
 
-      if (target) {
-        const targetPin = customPins[target.id] || target.lock_pin_hash;
-        if (verifyPin(pin, targetPin)) {
-          set({ user: target, isLocked: false });
-          get().loadPermissions(target.role_code);
-          showToast({
-            type: 'success',
-            title: 'Counter Unlocked',
-            message: `Unlocked by ${target.first_name || 'Cashier'}.`,
-          });
-          return true;
-        }
+      // 1. Check session-local PIN overrides (just updated in ProfileSecurityPage offline)
+      const localTargetHash = target ? customPins[target.id] : undefined;
+      if (target && localTargetHash && verifyLocalCustomPin(pin, localTargetHash)) {
+        set({ user: target, isLocked: false });
+        await get().loadPermissions(target.role_code);
+        showToast({
+          type: 'success',
+          title: 'Counter Unlocked',
+          message: `Unlocked by ${target.first_name || 'Cashier'}.`,
+        });
+        return true;
       }
 
-      if (user) {
-        const userPin = customPins[user.id] || (user as any).lock_pin_hash;
-        if (verifyPin(pin, userPin)) {
-          set({ isLocked: false });
-          showToast({
-            type: 'success',
-            title: 'Counter Unlocked',
-            message: `Unlocked by ${user.first_name || 'Cashier'}.`,
+      // 2. Verify PIN strictly server-side via SECURITY DEFINER RPC (zero hash exposure)
+      const targetId = target?.id || user?.id || null;
+      if (targetId) {
+        try {
+          const { data: rpcRes, error: rpcErr } = await supabase.rpc('verify_lock_pin', {
+            p_user_id: targetId,
+            p_pin: pin,
           });
-          return true;
+          if (!rpcErr && rpcRes?.success) {
+            const unlockedUser = rpcRes.user || target || user;
+            if (unlockedUser) {
+              set({ user: unlockedUser, isLocked: false });
+              await get().loadPermissions(unlockedUser.role_code);
+            } else {
+              set({ isLocked: false });
+            }
+            showToast({
+              type: 'success',
+              title: 'Counter Unlocked',
+              message: `Unlocked by ${unlockedUser?.first_name || 'Cashier'}.`,
+            });
+            return true;
+          }
+        } catch (err) {
+          console.warn('Server PIN verification check notice:', err);
         }
       }
 
@@ -377,12 +387,11 @@ export const useAuthStore = create<AuthState>((set, get) => {
       return false;
     },
 
-    quickSwitchCashierByPin: (pin: string, targetUserId?: string) => {
+    quickSwitchCashierByPin: async (pin: string, targetUserId?: string) => {
       const { availableCashiers } = get();
       const customPins = getCustomPins();
 
-      const verifyPin = (candidatePin: string, storedHash?: string | null): boolean => {
-        // H-2 Security: Never compare plain-text PIN directly — always use bcrypt
+      const verifyLocalCustomPin = (candidatePin: string, storedHash?: string | null): boolean => {
         if (!storedHash || !candidatePin) return false;
         if (storedHash.startsWith('$2a$') || storedHash.startsWith('$2b$') || storedHash.startsWith('$2y$')) {
           try {
@@ -391,65 +400,59 @@ export const useAuthStore = create<AuthState>((set, get) => {
             return false;
           }
         }
-        // Legacy plain-text pin in DB (pre-hash era) — treat as invalid and refuse match
         return false;
+      };
+
+      const applySwitchedUser = async (switched: CashierProfile) => {
+        const switchTime = Date.now();
+        set({ user: switched, selectedCashier: switched, isLocked: false });
+        if (typeof window !== 'undefined') {
+          localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(switched));
+          localStorage.setItem(SESSION_TIMESTAMP_KEY, String(switchTime));
+        }
+        await get().loadPermissions(switched.role_code);
+        showToast({
+          type: 'activity',
+          title: 'Cashier Switched',
+          message: `Active cashier is now ${switched.first_name} ${switched.last_name || ''}.`,
+        });
       };
 
       if (targetUserId) {
         const target = availableCashiers.find((c) => c.id === targetUserId);
-        if (target) {
-          const targetPin = customPins[target.id] || target.lock_pin_hash;
-          if (verifyPin(pin, targetPin)) {
-            const switchTime = Date.now();
-            set({ user: target, selectedCashier: target, isLocked: false });
-            if (typeof window !== 'undefined') {
-              // H-1 Security: Reset session timestamp so the 4-hour TTL restarts for the switched-to user
-              localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(target));
-              localStorage.setItem(SESSION_TIMESTAMP_KEY, String(switchTime));
-            }
-            get().loadPermissions(target.role_code);
-            showToast({
-              type: 'activity',
-              title: 'Cashier Switched',
-              message: `Active cashier is now ${target.first_name} ${target.last_name || ''}.`,
-            });
-            return true;
-          }
+        if (target && customPins[target.id] && verifyLocalCustomPin(pin, customPins[target.id])) {
+          await applySwitchedUser(target);
+          return true;
         }
-        showToast({
-          type: 'error',
-          title: 'Incorrect PIN',
-          message: 'The PIN entered does not match this cashier profile.',
-        });
-        return false;
+      } else {
+        const localMatch = availableCashiers.find(
+          (c) => customPins[c.id] && verifyLocalCustomPin(pin, customPins[c.id])
+        );
+        if (localMatch) {
+          await applySwitchedUser(localMatch);
+          return true;
+        }
       }
 
-      const match = availableCashiers.find((c) => {
-        const cashierPin = customPins[c.id] || c.lock_pin_hash || (c as any).pin;
-        return verifyPin(pin, cashierPin);
-      });
-
-      if (match) {
-        const switchTime = Date.now();
-        set({ user: match, selectedCashier: match, isLocked: false });
-        if (typeof window !== 'undefined') {
-          // H-1 Security: Reset session timestamp so the 4-hour TTL restarts for the switched-to user
-          localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(match));
-          localStorage.setItem(SESSION_TIMESTAMP_KEY, String(switchTime));
-        }
-        get().loadPermissions(match.role_code);
-        showToast({
-          type: 'activity',
-          title: 'Cashier Switched',
-          message: `Active cashier is now ${match.first_name} ${match.last_name || ''}.`,
+      try {
+        const { data: rpcRes, error: rpcErr } = await supabase.rpc('verify_lock_pin', {
+          p_user_id: targetUserId || null,
+          p_pin: pin,
         });
-        return true;
+        if (!rpcErr && rpcRes?.success && rpcRes?.user) {
+          await applySwitchedUser(rpcRes.user as CashierProfile);
+          return true;
+        }
+      } catch (err) {
+        console.warn('Quick switch server PIN check notice:', err);
       }
 
       showToast({
         type: 'error',
         title: 'Incorrect PIN',
-        message: 'No cashier profile matched this PIN.',
+        message: targetUserId
+          ? 'The PIN entered does not match this cashier profile.'
+          : 'No cashier profile matched this PIN.',
       });
       return false;
     },
