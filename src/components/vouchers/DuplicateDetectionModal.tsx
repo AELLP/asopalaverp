@@ -14,7 +14,7 @@ import { DuplicateCluster, EnrichedDuplicateVoucher } from '@/hooks/useDuplicate
 import { erpService } from '@/lib/erpService';
 import { showToast } from '@/components/ui/ToastContainer';
 import { useAuthStore, isPrivilegedAdminRole } from '@/store/authStore';
-import { useDialogStore } from '@/store/dialogStore';
+import { confirmDialog } from '@/store/dialogStore';
 import { useUIStore } from '@/store/uiStore';
 
 interface DuplicateDetectionModalProps {
@@ -33,14 +33,13 @@ export const DuplicateDetectionModal: React.FC<DuplicateDetectionModalProps> = (
   onRefresh,
 }) => {
   const { user } = useAuthStore();
-  const { openConfirm } = useDialogStore();
   const { openLightbox } = useUIStore();
   const [isVoiding, setIsVoiding] = useState<string | null>(null);
 
   const isAuditor = user?.role_code === 'Auditor';
   const isStoreManager = user?.role_code === 'Store_Manager';
   const isPrivileged = isPrivilegedAdminRole(user?.role_code);
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = format(new Date(), 'yyyy-MM-dd');
 
   if (!isOpen) return null;
 
@@ -48,7 +47,7 @@ export const DuplicateDetectionModal: React.FC<DuplicateDetectionModalProps> = (
 
   const handleVoidVoucher = (v: EnrichedDuplicateVoucher, cluster: DuplicateCluster) => {
     triggerHaptic('medium');
-    openConfirm({
+    void confirmDialog({
       title: `Void Duplicate Voucher #${formatVoucherNumber(v.voucher_number)}?`,
       message: `Are you sure you want to mark ${v.voucher_number} (${formatINR(v.total_amount)}) as VOIDED? This will deactivate the voucher and log a permanent audit record.`,
       confirmText: 'Yes, Void Voucher',

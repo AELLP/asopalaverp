@@ -495,15 +495,55 @@ class ERPService {
   }
 
   async updateBranchWallet(wallet: BranchWallet) {
-    localStorage.setItem(`asopalav_wallet_${wallet.branch_id}`, JSON.stringify(wallet));
+    const canonicalId = wallet.branch_id === 'ALL' ? 'ALL' : normalizeBranchId(wallet.branch_id);
+    const code = normalizeBranchCode(wallet.branch_id);
+    const normalizedWallet: BranchWallet = {
+      ...wallet,
+      branch_id: canonicalId,
+    };
+
+    try {
+      localStorage.setItem(`asopalav_wallet_${canonicalId}`, JSON.stringify(normalizedWallet));
+      localStorage.setItem(`asopalav_wallet_${code}`, JSON.stringify(normalizedWallet));
+    } catch {}
+
+    // Immediately sync Zustand branch store so Topbar and dashboards update without page reload
+    try {
+      const branchStore = useBranchStore.getState();
+      const nextWallets: Record<string, BranchWallet> = {
+        ...(branchStore.wallets || {}),
+        [canonicalId]: normalizedWallet,
+        [code]: normalizedWallet,
+      };
+      if (canonicalId !== 'ALL') {
+        let totalCashP = 0;
+        let totalUpiP = 0;
+        const seen = new Set<string>();
+        Object.entries(nextWallets).forEach(([k, w]) => {
+          if (k === 'ALL' || !w) return;
+          const idKey = normalizeBranchId(w.branch_id || k);
+          if (seen.has(idKey)) return;
+          seen.add(idKey);
+          totalCashP += toPaise(w.cash_balance);
+          totalUpiP += toPaise(w.upi_balance);
+        });
+        nextWallets['ALL'] = {
+          branch_id: 'ALL',
+          cash_balance: fromPaise(totalCashP),
+          upi_balance: fromPaise(totalUpiP),
+        };
+      }
+      branchStore.setWallets(nextWallets);
+    } catch {}
+
     const updatedAt = new Date().toISOString();
     try {
       // Use upsert with updated_at for basic concurrency detection
       const { error } = await supabase.from('branch_wallets').upsert([
         {
-          branch_id: wallet.branch_id,
-          cash_balance: wallet.cash_balance,
-          upi_balance: wallet.upi_balance,
+          branch_id: canonicalId,
+          cash_balance: normalizedWallet.cash_balance,
+          upi_balance: normalizedWallet.upi_balance,
           updated_at: updatedAt,
         },
       ]);
@@ -515,16 +555,16 @@ class ERPService {
         table: 'branch_wallets',
         action: 'upsert',
         payload: {
-          branch_id: wallet.branch_id,
-          cash_balance: wallet.cash_balance,
-          upi_balance: wallet.upi_balance,
+          branch_id: canonicalId,
+          cash_balance: normalizedWallet.cash_balance,
+          upi_balance: normalizedWallet.upi_balance,
           updated_at: updatedAt,
         },
-        description: `Wallet update ${wallet.branch_id}`,
+        description: `Wallet update ${canonicalId}`,
       });
     }
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('asopalav:wallet-updated', { detail: wallet }));
+      window.dispatchEvent(new CustomEvent('asopalav:wallet-updated', { detail: normalizedWallet }));
     }
   }
 
@@ -2837,13 +2877,13 @@ class ERPService {
     // 2. ZERO-PHANTOM-CASH RULE: Only refund if created TODAY or physical cash explicitly collected back
     const shouldRefundWallet = verifiedStatus === 'Approved' && (isTodayVoucher || cashReturnedToDrawer);
     if (shouldRefundWallet) {
-      const currentWallet = await this.getBranchWallet(voucher.branch_id);
+      const currentWallet = await this.getBranchWallet(voucher.branch_id, true);
       let newBalance = 0;
       if (voucher.payment_method === 'Physical_Cash') {
-        currentWallet.cash_balance += voucher.total_amount;
+        currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) + toPaise(voucher.total_amount));
         newBalance = currentWallet.cash_balance;
       } else {
-        currentWallet.upi_balance += voucher.total_amount;
+        currentWallet.upi_balance = fromPaise(toPaise(currentWallet.upi_balance) + toPaise(voucher.total_amount));
         newBalance = currentWallet.upi_balance;
       }
       await this.updateBranchWallet(currentWallet);
@@ -3295,13 +3335,13 @@ class ERPService {
     const shouldRefundWallet = verifiedStatus === 'Approved' && (isTodayVoucher || cashReturnedToDrawer);
     // 1. ZERO-PHANTOM-CASH RULE: Refund wallet only if today or cash was returned to drawer
     if (shouldRefundWallet) {
-      const currentWallet = await this.getBranchWallet(voucher.branch_id);
+      const currentWallet = await this.getBranchWallet(voucher.branch_id, true);
       let newBalance = 0;
       if (voucher.payment_method === 'Physical_Cash') {
-        currentWallet.cash_balance += voucher.total_amount;
+        currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) + toPaise(voucher.total_amount));
         newBalance = currentWallet.cash_balance;
       } else {
-        currentWallet.upi_balance += voucher.total_amount;
+        currentWallet.upi_balance = fromPaise(toPaise(currentWallet.upi_balance) + toPaise(voucher.total_amount));
         newBalance = currentWallet.upi_balance;
       }
       await this.updateBranchWallet(currentWallet);
@@ -3444,7 +3484,7 @@ class ERPService {
     }
 
     if (hadWalletRefund) {
-      const currentWallet = await this.getBranchWallet(voucher.branch_id);
+      const currentWallet = await this.getBranchWallet(voucher.branch_id, true);
       const allowNegative = useOverrideStore.getState().isNegativeWalletAllowed();
       let newBalance = 0;
 

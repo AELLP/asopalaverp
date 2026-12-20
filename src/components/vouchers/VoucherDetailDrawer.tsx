@@ -150,6 +150,7 @@ export const VoucherDetailDrawer: React.FC = () => {
       setEditReason('');
       setIsEditing(false);
       setActiveAction('none');
+      setActionReason('');
       setFeedback(null);
       setCashReturnedToDrawer(false);
 
@@ -483,22 +484,19 @@ export const VoucherDetailDrawer: React.FC = () => {
         user?.role_code || 'Super_Admin',
         cashReturnedToDrawer
       );
+      setActiveAction('none');
+      setActionReason('');
+      setCashReturnedToDrawer(false);
+      setFeedback(null);
+      closeDrawer();
       showToast({
         type: 'success',
         title: 'Voucher Voided',
+        durationMs: 5000,
         message: isTodayVoucher || cashReturnedToDrawer
           ? `Voucher #${formatVoucherNumber(v.voucher_number)} voided. ₹${v.total_amount} refunded to drawer.`
           : `Voucher #${formatVoucherNumber(v.voucher_number)} voided in accounting. Drawer balance unchanged.`,
       });
-      setFeedback({
-        type: 'success',
-        message: isTodayVoucher || cashReturnedToDrawer
-          ? `Voucher ${formatVoucherNumber(v.voucher_number)} voided and ₹${v.total_amount} refunded to drawer.`
-          : `Voucher ${formatVoucherNumber(v.voucher_number)} cancelled in accounting. Drawer balance unchanged.`,
-      });
-      setTimeout(() => {
-        closeDrawer();
-      }, 1200);
     } catch (err: any) {
       console.error('Error voiding voucher:', err);
       setFeedback({ type: 'error', message: 'Failed to void voucher: ' + (err.message || 'Unknown error') });
@@ -523,20 +521,19 @@ export const VoucherDetailDrawer: React.FC = () => {
         actionReason.trim(),
         cashReturnedToDrawer
       );
+      setActiveAction('none');
+      setActionReason('');
+      setCashReturnedToDrawer(false);
+      setFeedback(null);
+      closeDrawer();
       showToast({
         type: 'success',
         title: 'Voucher Deleted (Archived)',
+        durationMs: 5000,
         message: isTodayVoucher || cashReturnedToDrawer
           ? `Bill #${formatVoucherNumber(v.voucher_number)} deleted, ₹${v.total_amount} refunded, and saved in Admin Deleted Vault.`
           : `Bill #${formatVoucherNumber(v.voucher_number)} archived in Admin Deleted Vault.`,
       });
-      setFeedback({
-        type: 'success',
-        message: `Voucher ${formatVoucherNumber(v.voucher_number)} moved to Admin Deleted/Voided Vault.`,
-      });
-      setTimeout(() => {
-        closeDrawer();
-      }, 1200);
     } catch (err: any) {
       setFeedback({ type: 'error', message: 'Failed to delete voucher: ' + (err.message || 'Unknown error') });
     } finally {

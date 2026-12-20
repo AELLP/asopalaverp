@@ -303,6 +303,7 @@ export const ToastContainer: React.FC = () => {
       visibleToasts={3}
       offset={20}
       gap={10}
+      style={{ zIndex: 9999999 }}
     />
   );
 };

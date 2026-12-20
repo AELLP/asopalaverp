@@ -6,7 +6,7 @@ import { X, Loader2 } from 'lucide-react';
 import { Kbd } from '@/components/ui/Kbd';
 
 export const ConfirmDialog: React.FC = () => {
-  const { isOpen, options, isLoading, closeConfirm } = useDialogStore();
+  const { isOpen, options, isLoading, closeConfirm, setLoading } = useDialogStore();
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useScrollLock(isOpen);
@@ -48,6 +48,16 @@ export const ConfirmDialog: React.FC = () => {
     if (isLoading) return;
     onCancel?.();
     closeConfirm();
+  };
+
+  const handleConfirm = async () => {
+    if (isLoading) return;
+    try {
+      setLoading(true);
+      await onConfirm();
+    } finally {
+      closeConfirm();
+    }
   };
 
   return createPortal(
@@ -118,7 +128,7 @@ export const ConfirmDialog: React.FC = () => {
               ref={confirmBtnRef}
               type="button"
               disabled={isLoading}
-              onClick={() => onConfirm()}
+              onClick={handleConfirm}
               className={
                 variant === 'danger'
                   ? 'h-8 px-3.5 rounded-[6px] text-xs font-medium bg-[#e5484d] hover:bg-[#dc3b40] text-white transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50 select-none font-sans active:scale-[0.98]'
