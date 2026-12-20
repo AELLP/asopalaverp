@@ -237,7 +237,22 @@ export const ProfileSecurityPage: React.FC = () => {
         p_plain_password: currentPassword,
       });
 
-      if (rpcErr || !rpcVerify?.success) {
+      let passwordVerified = Boolean(!rpcErr && rpcVerify?.success);
+      if (!passwordVerified) {
+        try {
+          const apiRes = await fetch('/api/auth-login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: user.username, password: currentPassword }),
+          });
+          if (apiRes.ok) {
+            const apiJson = await apiRes.json();
+            passwordVerified = Boolean(apiJson?.success);
+          }
+        } catch {}
+      }
+
+      if (!passwordVerified) {
         setSecurityError('Current password is incorrect.');
         return;
       }

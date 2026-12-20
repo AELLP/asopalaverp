@@ -92,7 +92,10 @@ export const LoginPage: React.FC = () => {
     try {
       let rpcNetworkFailure = false;
 
-      // 0. Primary Secure Server-Side RPC Verification (Zero Hash Leakage) with bounded timeout
+      // 0. Primary Secure Server-Side Verification (Zero Hash Leakage)
+      // Tries PostgreSQL RPC first, then Vercel/server /api/auth-login for $2b$ bcrypt hashes.
+      let authResponse: { success: boolean; user?: any; message?: string } | null = null;
+
       if (!isRpcMarkedUnavailable('verify_user_credentials')) {
         try {
           const { data: rpcAuth, error: rpcAuthErr } = await withNetworkTimeout(
@@ -107,61 +110,7 @@ export const LoginPage: React.FC = () => {
           );
 
           if (!rpcAuthErr && rpcAuth) {
-            if (rpcAuth.success && rpcAuth.user) {
-              setFailedAttemptsP(0);
-              setLockoutUntilP(null);
-              logSecurityEvent({
-                userName: `${rpcAuth.user.first_name || ''} ${rpcAuth.user.last_name || ''}`.trim() || cleanUser,
-                userRole: rpcAuth.user.role_code || 'Cashier',
-                actionType: 'User_Login' as any,
-                targetEntity: 'app_users',
-                targetIdentifier: rpcAuth.user.username || cleanUser,
-                eventDescription: `User @${rpcAuth.user.username || cleanUser} authenticated via secure server RPC`,
-                justification: 'Interactive terminal login',
-              });
-              showToast({
-                type: 'success',
-                title: `Welcome, ${rpcAuth.user.first_name || rpcAuth.user.username}!`,
-                message: `Signed in to Asopalav ERP (${rpcAuth.user.role_code || 'User'})`,
-              });
-              await login(rpcAuth.user);
-              useUIStore.getState().setActivePage('dashboard', true);
-              setIsLoading(false);
-              return;
-            }
-
-            if (rpcAuth.message && rpcAuth.message.includes('deactivated')) {
-              setError(rpcAuth.message);
-              showToast({ type: 'error', title: 'Account Deactivated', message: rpcAuth.message });
-              setIsLoading(false);
-              return;
-            }
-
-            // Server RPC explicitly rejected credentials — never fall back to fetching password hashes client-side
-            const newAttempts = failedAttempts + 1;
-            setFailedAttemptsP(newAttempts);
-            if (newAttempts >= 5) {
-              const lockDuration = Math.min(30 * Math.pow(2, Math.floor(newAttempts / 5) - 1), 300) * 1000;
-              setLockoutUntilP(Date.now() + lockDuration);
-            }
-            const errMsg = rpcAuth.message || 'Invalid username or password. Please verify your credentials.';
-            setError(errMsg);
-            showToast({
-              type: 'error',
-              title: 'Login Failed',
-              message: errMsg,
-            });
-            setIsLoading(false);
-            logSecurityEvent({
-              userName: cleanUser,
-              userRole: 'Anonymous',
-              actionType: 'Login_Failure' as any,
-              targetEntity: 'app_users',
-              targetIdentifier: cleanUser,
-              eventDescription: `Failed login attempt for @${cleanUser}: Invalid credentials`,
-              justification: 'Authentication failure',
-            });
-            return;
+            authResponse = rpcAuth;
           } else if (rpcAuthErr) {
             if (isNetworkError(rpcAuthErr)) {
               rpcNetworkFailure = true;
@@ -176,6 +125,88 @@ export const LoginPage: React.FC = () => {
             markRpcUnavailable('verify_user_credentials');
           }
         }
+      }
+
+      // If Postgres pgcrypto failed on a $2b$ hash or RPC was skipped, verify via server /api/auth-login (zero hash sent to client)
+      if (!rpcNetworkFailure && (!authResponse || (!authResponse.success && !(authResponse.message || '').includes('deactivated')))) {
+        try {
+          const apiRes = await withNetworkTimeout(
+            fetch('/api/auth-login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ username: cleanUser, password: cleanPass }),
+            }),
+            getAdaptiveTimeoutMs(12000),
+            'Auth Login API'
+          );
+          if (apiRes.ok) {
+            const apiJson = await apiRes.json();
+            if (apiJson && typeof apiJson.success === 'boolean') {
+              authResponse = apiJson;
+            }
+          }
+        } catch (apiEx) {
+          if (!authResponse && isNetworkError(apiEx)) {
+            rpcNetworkFailure = true;
+          }
+        }
+      }
+
+      if (authResponse) {
+        if (authResponse.success && authResponse.user) {
+          setFailedAttemptsP(0);
+          setLockoutUntilP(null);
+          logSecurityEvent({
+            userName: `${authResponse.user.first_name || ''} ${authResponse.user.last_name || ''}`.trim() || cleanUser,
+            userRole: authResponse.user.role_code || 'Cashier',
+            actionType: 'User_Login' as any,
+            targetEntity: 'app_users',
+            targetIdentifier: authResponse.user.username || cleanUser,
+            eventDescription: `User @${authResponse.user.username || cleanUser} authenticated via secure server verification`,
+            justification: 'Interactive terminal login',
+          });
+          showToast({
+            type: 'success',
+            title: `Welcome, ${authResponse.user.first_name || authResponse.user.username}!`,
+            message: `Signed in to Asopalav ERP (${authResponse.user.role_code || 'User'})`,
+          });
+          await login(authResponse.user);
+          useUIStore.getState().setActivePage('dashboard', true);
+          setIsLoading(false);
+          return;
+        }
+
+        if (authResponse.message && authResponse.message.includes('deactivated')) {
+          setError(authResponse.message);
+          showToast({ type: 'error', title: 'Account Deactivated', message: authResponse.message });
+          setIsLoading(false);
+          return;
+        }
+
+        const newAttempts = failedAttempts + 1;
+        setFailedAttemptsP(newAttempts);
+        if (newAttempts >= 5) {
+          const lockDuration = Math.min(30 * Math.pow(2, Math.floor(newAttempts / 5) - 1), 300) * 1000;
+          setLockoutUntilP(Date.now() + lockDuration);
+        }
+        const errMsg = authResponse.message || 'Invalid username or password. Please verify your credentials.';
+        setError(errMsg);
+        showToast({
+          type: 'error',
+          title: 'Login Failed',
+          message: errMsg,
+        });
+        setIsLoading(false);
+        logSecurityEvent({
+          userName: cleanUser,
+          userRole: 'Anonymous',
+          actionType: 'Login_Failure' as any,
+          targetEntity: 'app_users',
+          targetIdentifier: cleanUser,
+          eventDescription: `Failed login attempt for @${cleanUser}: Invalid credentials`,
+          justification: 'Authentication failure',
+        });
+        return;
       }
 
       if (rpcNetworkFailure) {

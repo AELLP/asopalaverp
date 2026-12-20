@@ -2,27 +2,41 @@ import { defineConfig, loadEnv, Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
-function localR2PresignDevPlugin(env: Record<string, string>): Plugin {
+function localApiDevPlugin(env: Record<string, string>): Plugin {
   return {
-    name: 'asopalav-r2-presign-dev',
+    name: 'asopalav-local-api-dev',
     configureServer(server) {
-      server.middlewares.use('/api/r2-presign', async (req, res, next) => {
-        if (req.method !== 'POST') return next();
-        try {
-          const chunks: Buffer[] = [];
-          for await (const chunk of req) chunks.push(Buffer.from(chunk));
-          const rawBody = Buffer.concat(chunks).toString('utf8');
-          const payload = rawBody ? JSON.parse(rawBody) : {};
-          const { processR2Presign } = await import('./api/r2-presign');
-          const result = await processR2Presign(payload, { ...process.env, ...env });
-          res.statusCode = result.status;
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify(result.json));
-        } catch (err: any) {
-          res.statusCode = 500;
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ error: err?.message || 'Dev presign error' }));
-        }
+      const attachJsonRoute = (
+        route: string,
+        importer: () => Promise<{ handler: (body: any, envMap: Record<string, string | undefined>) => Promise<{ status: number; json: any }> }>
+      ) => {
+        server.middlewares.use(route, async (req, res, next) => {
+          if (req.method !== 'POST') return next();
+          try {
+            const chunks: Buffer[] = [];
+            for await (const chunk of req) chunks.push(Buffer.from(chunk));
+            const rawBody = Buffer.concat(chunks).toString('utf8');
+            const payload = rawBody ? JSON.parse(rawBody) : {};
+            const { handler } = await importer();
+            const result = await handler(payload, { ...process.env, ...env });
+            res.statusCode = result.status;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify(result.json));
+          } catch (err: any) {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: err?.message || 'Local API error' }));
+          }
+        });
+      };
+
+      attachJsonRoute('/api/r2-presign', async () => {
+        const mod = await import('./api/r2-presign');
+        return { handler: mod.processR2Presign };
+      });
+      attachJsonRoute('/api/auth-login', async () => {
+        const mod = await import('./api/auth-login');
+        return { handler: mod.processAuthLogin };
       });
     },
   };
@@ -32,7 +46,7 @@ function localR2PresignDevPlugin(env: Record<string, string>): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
-    plugins: [react(), localR2PresignDevPlugin(env)],
+    plugins: [react(), localApiDevPlugin(env)],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),
