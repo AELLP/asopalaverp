@@ -2085,7 +2085,7 @@ class ERPService {
     // Rule: Same voucher number can repeat across different months, but is strictly unique within the same month.
     let finalVoucherNumber = voucher.voucher_number;
     try {
-      const vDate = voucher.payment_date || new Date().toISOString().slice(0, 10);
+      const vDate = voucher.payment_date || format(new Date(), 'yyyy-MM-dd');
       const startOfMonthStr = `${vDate.slice(0, 7)}-01`;
       const endOfMonthStr = `${vDate.slice(0, 7)}-31`;
 
@@ -2195,7 +2195,7 @@ class ERPService {
               `Insufficient Cash Drawer Balance: Available till balance is ₹${currentWallet.cash_balance.toLocaleString('en-IN')}, but voucher requires ₹${voucher.total_amount.toLocaleString('en-IN')}.`
             );
           }
-          currentWallet.cash_balance -= voucher.total_amount;
+          currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) - toPaise(voucher.total_amount));
           newBalance = currentWallet.cash_balance;
         } else {
           if (currentWallet.upi_balance < voucher.total_amount && !allowNegative) {
@@ -2203,7 +2203,7 @@ class ERPService {
               `Insufficient Online/UPI Wallet Balance: Available UPI balance is ₹${currentWallet.upi_balance.toLocaleString('en-IN')}, but voucher requires ₹${voucher.total_amount.toLocaleString('en-IN')}.`
             );
           }
-          currentWallet.upi_balance -= voucher.total_amount;
+          currentWallet.upi_balance = fromPaise(toPaise(currentWallet.upi_balance) - toPaise(voucher.total_amount));
           newBalance = currentWallet.upi_balance;
         }
 
@@ -2385,7 +2385,7 @@ class ERPService {
     }
 
     // 4. Auto-Approved Case (₹0 - ₹50,000): Verify Liquidity First
-    const currentWallet = await this.getBranchWallet(voucher.branch_id);
+    const currentWallet = await this.getBranchWallet(voucher.branch_id, true);
 
     if (voucher.payment_method === 'Physical_Cash') {
       if (currentWallet.cash_balance < voucher.total_amount && !allowNegative) {
@@ -2407,10 +2407,10 @@ class ERPService {
     // 6. Deduct from Branch Wallet
     let newRunningBalance = 0;
     if (voucher.payment_method === 'Physical_Cash') {
-      currentWallet.cash_balance = currentWallet.cash_balance - voucher.total_amount;
+      currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) - toPaise(voucher.total_amount));
       newRunningBalance = currentWallet.cash_balance;
     } else {
-      currentWallet.upi_balance = currentWallet.upi_balance - voucher.total_amount;
+      currentWallet.upi_balance = fromPaise(toPaise(currentWallet.upi_balance) - toPaise(voucher.total_amount));
       newRunningBalance = currentWallet.upi_balance;
     }
     await this.updateBranchWallet(currentWallet);
@@ -2559,19 +2559,19 @@ class ERPService {
     }
 
     // 1. Deduct from Branch Wallet
-    const currentWallet = await this.getBranchWallet(voucher.branch_id);
+    const currentWallet = await this.getBranchWallet(voucher.branch_id, true);
     let newRunningBalance = 0;
     if (voucher.payment_method === 'Physical_Cash') {
       if (currentWallet.cash_balance < voucher.total_amount) {
         throw new Error(`Insufficient Cash Drawer Balance: ₹${currentWallet.cash_balance.toLocaleString('en-IN')} available.`);
       }
-      currentWallet.cash_balance -= voucher.total_amount;
+      currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) - toPaise(voucher.total_amount));
       newRunningBalance = currentWallet.cash_balance;
     } else {
       if (currentWallet.upi_balance < voucher.total_amount) {
         throw new Error(`Insufficient UPI Balance: ₹${currentWallet.upi_balance.toLocaleString('en-IN')} available.`);
       }
-      currentWallet.upi_balance -= voucher.total_amount;
+      currentWallet.upi_balance = fromPaise(toPaise(currentWallet.upi_balance) - toPaise(voucher.total_amount));
       newRunningBalance = currentWallet.upi_balance;
     }
     await this.updateBranchWallet(currentWallet);
@@ -2711,7 +2711,7 @@ class ERPService {
       throw new Error(reason);
     }
 
-    const currentWallet = await this.getBranchWallet(branch_id);
+    const currentWallet = await this.getBranchWallet(branch_id, true);
     const allowNegative = useOverrideStore.getState().isNegativeWalletAllowed();
     let newRunningBalance = 0;
 
@@ -2721,7 +2721,7 @@ class ERPService {
           `Insufficient Cash Drawer Balance for Batch: Available ₹${currentWallet.cash_balance.toLocaleString('en-IN')}, required batch total ₹${totalBatchAmount.toLocaleString('en-IN')}. Please top up cash float.`
         );
       }
-      currentWallet.cash_balance -= totalBatchAmount;
+      currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) - toPaise(totalBatchAmount));
       newRunningBalance = currentWallet.cash_balance;
     } else {
       if (currentWallet.upi_balance < totalBatchAmount && !allowNegative) {
@@ -2729,7 +2729,7 @@ class ERPService {
           `Insufficient UPI Balance for Batch: Available ₹${currentWallet.upi_balance.toLocaleString('en-IN')}, required batch total ₹${totalBatchAmount.toLocaleString('en-IN')}.`
         );
       }
-      currentWallet.upi_balance -= totalBatchAmount;
+      currentWallet.upi_balance = fromPaise(toPaise(currentWallet.upi_balance) - toPaise(totalBatchAmount));
       newRunningBalance = currentWallet.upi_balance;
     }
     await this.updateBranchWallet(currentWallet);
@@ -2970,8 +2970,8 @@ class ERPService {
       // fallback
     }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const voucherDate = (existingVoucher?.payment_date || existingVoucher?.created_at || '').slice(0, 10);
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    const voucherDate = normalizeDateToYMD(existingVoucher?.payment_date || existingVoucher?.created_at || '');
     const isTodayVoucher = voucherDate === todayStr;
 
     // 3. Date check: Store Managers & Cashiers can ONLY edit TODAY'S vouchers
@@ -3662,13 +3662,13 @@ class ERPService {
     };
 
     // 1. Credit Branch Wallet
-    const currentWallet = await this.getBranchWallet(params.branchId);
+    const currentWallet = await this.getBranchWallet(params.branchId, true);
     let newBalance = 0;
     if (params.walletType === 'Cash') {
-      currentWallet.cash_balance += params.amount;
+      currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) + toPaise(params.amount));
       newBalance = currentWallet.cash_balance;
     } else {
-      currentWallet.upi_balance += params.amount;
+      currentWallet.upi_balance = fromPaise(toPaise(currentWallet.upi_balance) + toPaise(params.amount));
       newBalance = currentWallet.upi_balance;
     }
     await this.updateBranchWallet(currentWallet);
@@ -3760,14 +3760,14 @@ class ERPService {
     }
 
     // Check date: Store Managers can ONLY edit TODAY'S entries
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const floatDate = (floatRec.created_at || '').slice(0, 10);
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    const floatDate = normalizeDateToYMD(floatRec.created_at || '');
     if (!isPrivileged && floatDate !== todayStr) {
       throw new Error('Past-day cash entries are locked. Store Managers can only edit cash entries recorded during today\'s shift.');
     }
 
     const oldAmount = Number(floatRec.amount) || 0;
-    const diff = params.newAmount - oldAmount;
+    const diffPaise = toPaise(params.newAmount) - toPaise(oldAmount);
     const notes = params.referenceNotes !== undefined ? params.referenceNotes.trim() : floatRec.reference_notes;
 
     // 2. Update float_allocations table
@@ -3797,11 +3797,11 @@ class ERPService {
     }
 
     // 4. Update branch_wallets cash balance
-    const wallet = await this.getBranchWallet(params.branchId);
+    const wallet = await this.getBranchWallet(params.branchId, true);
     if (floatRec.wallet_type === 'Cash') {
-      wallet.cash_balance += diff;
+      wallet.cash_balance = Math.max(0, fromPaise(toPaise(wallet.cash_balance) + diffPaise));
     } else {
-      wallet.upi_balance += diff;
+      wallet.upi_balance = Math.max(0, fromPaise(toPaise(wallet.upi_balance) + diffPaise));
     }
     await this.updateBranchWallet(wallet);
 
@@ -3860,14 +3860,14 @@ class ERPService {
     }
 
     // 2. Resilient Client Fallback
-    const currentWallet = await this.getBranchWallet(params.branchId);
+    const currentWallet = await this.getBranchWallet(params.branchId, true);
     if (currentWallet.cash_balance < params.amount) {
       throw new Error(
         `Insufficient cash in drawer (₹${currentWallet.cash_balance.toLocaleString('en-IN')}) for a safe drop of ₹${params.amount.toLocaleString('en-IN')}.`
       );
     }
 
-    currentWallet.cash_balance -= params.amount;
+    currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) - toPaise(params.amount));
     await this.updateBranchWallet(currentWallet);
 
     const dropNumber = `SD-${Date.now().toString().slice(-6)}`;
@@ -4126,14 +4126,14 @@ class ERPService {
             `Insufficient Cash Drawer Balance: Available till balance is ₹${currentWallet.cash_balance.toLocaleString('en-IN')}, but advance requires ₹${params.advance.advance_amount.toLocaleString('en-IN')}.`
           );
         }
-        currentWallet.cash_balance -= params.advance.advance_amount;
+        currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) - toPaise(params.advance.advance_amount));
       } else {
         if (currentWallet.upi_balance < params.advance.advance_amount && !allowNegative) {
           throw new Error(
             `Insufficient Online/UPI Wallet Balance: Available UPI balance is ₹${currentWallet.upi_balance.toLocaleString('en-IN')}, but advance requires ₹${params.advance.advance_amount.toLocaleString('en-IN')}.`
           );
         }
-        currentWallet.upi_balance -= params.advance.advance_amount;
+        currentWallet.upi_balance = fromPaise(toPaise(currentWallet.upi_balance) - toPaise(params.advance.advance_amount));
       }
 
       const branchStore = useBranchStore.getState();
@@ -4215,7 +4215,7 @@ class ERPService {
     }
 
     // 1. Deduct from Branch Wallet with Liquidity Guard (or SuperAdmin Overdraft Override)
-    const currentWallet = await this.getBranchWallet(params.advance.branch_id);
+    const currentWallet = await this.getBranchWallet(params.advance.branch_id, true);
     let newBalance = 0;
     if (params.advance.payment_method === 'Physical_Cash') {
       if (currentWallet.cash_balance < params.advance.advance_amount && !allowNegative) {
@@ -4223,7 +4223,7 @@ class ERPService {
           `Insufficient Cash Drawer Balance: Available till balance is ₹${currentWallet.cash_balance.toLocaleString('en-IN')}, but advance requires ₹${params.advance.advance_amount.toLocaleString('en-IN')}. Please top up cash float before issuing advance.`
         );
       }
-      currentWallet.cash_balance = currentWallet.cash_balance - params.advance.advance_amount;
+      currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) - toPaise(params.advance.advance_amount));
       newBalance = currentWallet.cash_balance;
     } else {
       if (currentWallet.upi_balance < params.advance.advance_amount && !allowNegative) {
@@ -4231,7 +4231,7 @@ class ERPService {
           `Insufficient Online/UPI Wallet Balance: Available UPI balance is ₹${currentWallet.upi_balance.toLocaleString('en-IN')}, but advance requires ₹${params.advance.advance_amount.toLocaleString('en-IN')}. Please top up account balance before issuing advance.`
         );
       }
-      currentWallet.upi_balance = currentWallet.upi_balance - params.advance.advance_amount;
+      currentWallet.upi_balance = fromPaise(toPaise(currentWallet.upi_balance) - toPaise(params.advance.advance_amount));
       newBalance = currentWallet.upi_balance;
     }
     await this.updateBranchWallet(currentWallet);
@@ -4325,8 +4325,8 @@ class ERPService {
         throw new Error(`Cannot record settlement: Accounting period for ${settlementDate} is LOCKED. Contact Super Admin or Admin to unlock.`);
       }
 
-      const currentWallet = await this.getBranchWallet(params.branchId);
-      currentWallet.cash_balance += params.cashReturnedAmount;
+      const currentWallet = await this.getBranchWallet(params.branchId, true);
+      currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) + toPaise(params.cashReturnedAmount));
       await this.updateBranchWallet(currentWallet);
 
       await this.appendLedgerEntry({
@@ -4601,8 +4601,8 @@ class ERPService {
 
     // Refund wallet if active unsettled
     if (target.unsettled_balance > 0) {
-      const currentWallet = await this.getBranchWallet(target.branch_id);
-      currentWallet.cash_balance += target.unsettled_balance;
+      const currentWallet = await this.getBranchWallet(target.branch_id, true);
+      currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) + toPaise(target.unsettled_balance));
       await this.updateBranchWallet(currentWallet);
 
       await this.appendLedgerEntry({

@@ -4,7 +4,7 @@ import { useUIStore } from '@/store/uiStore';
 import { useAuthStore, isPrivilegedAdminRole } from '@/store/authStore';
 import { erpService } from '@/lib/erpService';
 import { SlideOverDrawer } from '@/components/ui/SlideOverDrawer';
-import { formatINR, formatDate, formatVoucherNumber, numberToWordsINR, triggerHaptic } from '@/lib/utils';
+import { formatINR, formatDate, formatVoucherNumber, numberToWordsINR, triggerHaptic, normalizeDateToYMD } from '@/lib/utils';
 import { useVouchers } from '@/hooks/useVouchers';
 import { useVoucherStore } from '@/store/voucherStore';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
@@ -226,7 +226,7 @@ export const VoucherDetailDrawer: React.FC = () => {
   const isCashier = user?.role_code === 'Cashier' || user?.role_code === 'Showroom_Cashier' || user?.role_code?.toLowerCase() === 'cashier';
 
   const todayStr = format(new Date(), 'yyyy-MM-dd');
-  const voucherDate = (v.payment_date || v.created_at || '').slice(0, 10);
+  const voucherDate = normalizeDateToYMD(v.payment_date || v.created_at || '');
   const isTodayVoucher = voucherDate === todayStr;
 
   // RBAC:

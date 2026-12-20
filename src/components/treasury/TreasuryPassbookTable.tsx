@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { format as formatDateFns, subDays, startOfMonth } from 'date-fns';
 import { WalletLedger } from '@/types/database';
-import { formatINR, cn, triggerHaptic, formatDate } from '@/lib/utils';
+import { formatINR, cn, triggerHaptic, formatDate, normalizeDateToYMD } from '@/lib/utils';
 import { matchesSmartSearch } from '@/lib/smartSearch';
 import { showToast } from '@/components/ui/ToastContainer';
 import { DateRangePicker } from '@/components/ui/DateRangePicker';
@@ -842,8 +842,8 @@ export const TreasuryPassbookTable: React.FC<TreasuryPassbookTableProps> = ({
                               const isAuditor = user?.role_code === 'Auditor';
                               const isStoreManager = user?.role_code === 'Store_Manager';
                               const isPrivileged = isPrivilegedAdminRole(user?.role_code);
-                              const todayStr = new Date().toISOString().slice(0, 10);
-                              const entryDate = (entry.created_at || '').slice(0, 10);
+                              const todayStr = formatDateFns(new Date(), 'yyyy-MM-dd');
+                              const entryDate = normalizeDateToYMD(entry.created_at || '');
                               const isToday = entryDate === todayStr;
 
                               const canEditFloat = !isAuditor && entry.transaction_type === 'Float_Topup' && (isPrivileged || (isStoreManager && isToday));

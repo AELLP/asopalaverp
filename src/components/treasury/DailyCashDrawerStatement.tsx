@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { ExpenseVoucher, WalletLedger } from '@/types/database';
 import { calculateDailyCashBalances, PeriodCashSummary } from '@/lib/dailyCashBalance';
 import { erpService } from '@/lib/erpService';
+import { format } from 'date-fns';
 import { formatINR, cn } from '@/lib/utils';
 import {
   CalendarDays,
@@ -229,7 +230,7 @@ export const DailyCashDrawerStatement: React.FC<DailyCashDrawerStatementProps> =
                     >
                       <td className="py-2.5 px-3 font-sans font-medium text-slate-900 dark:text-white whitespace-nowrap">
                         {day.displayDate}
-                        {day.date === new Date().toISOString().slice(0, 10) && (
+                        {day.date === format(new Date(), 'yyyy-MM-dd') && (
                           <span className="ml-1.5 text-[9px] px-1.5 py-0.5 rounded-[4px] bg-[#3ecf8e]/15 text-[#3ecf8e] font-sans font-semibold">
                             Today
                           </span>

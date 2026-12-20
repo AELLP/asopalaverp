@@ -12,6 +12,7 @@ import {
   ArrowRight,
   RotateCcw,
 } from 'lucide-react';
+import { format } from 'date-fns';
 import { formatINR, numberToWordsINR, triggerHaptic } from '@/lib/utils';
 import { logSecurityEvent } from '@/lib/audit';
 import { useAuthStore } from '@/store/authStore';
@@ -49,7 +50,7 @@ export const DailyEodTillModal: React.FC<DailyEodTillModalProps> = ({
   onSuccess,
 }) => {
   const { user } = useAuthStore();
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = format(new Date(), 'yyyy-MM-dd');
 
   // Initialize with notes that equal 1,00,000 as default convenient sample (180x500 + 40x200 + 20x100 = 1,00,000)
   const [counts, setCounts] = useState<DenominationCounts>(() => {

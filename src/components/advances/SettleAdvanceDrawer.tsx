@@ -133,6 +133,7 @@ export const SettleAdvanceDrawer: React.FC<SettleAdvanceDrawerProps> = ({ onSucc
     }
 
     setSubmitting(true);
+    setIsPreviewOpen(false);
     try {
       const userName = `${user?.first_name || 'Store'} ${user?.last_name || 'Manager'}`.trim();
       const userRole = user?.role_code || 'Store_Manager';
