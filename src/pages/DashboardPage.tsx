@@ -1314,7 +1314,7 @@ export const DashboardPage: React.FC = () => {
                         >
                           <div className="flex items-center justify-between text-xs">
                             <span className="font-semibold text-slate-900 dark:text-white truncate">
-                              #{idx + 1} {dept.name} ({dept.count} bills)
+                              #{idx + 1} {dept.name} ({dept.count} {dept.count === 1 ? 'bill' : 'bills'})
                             </span>
                             <div className="flex items-center gap-1.5 font-mono">
                               <span className="font-bold text-slate-900 dark:text-white">{formatINR(dept.amount)}</span>
@@ -1619,7 +1619,7 @@ export const DashboardPage: React.FC = () => {
                           >
                             <div className="flex items-center justify-between text-xs">
                               <span className="font-semibold text-slate-900 dark:text-white truncate">
-                                #{idx + 1} {dept.name} ({dept.count} bills)
+                                #{idx + 1} {dept.name} ({dept.count} {dept.count === 1 ? 'bill' : 'bills'})
                               </span>
                               <span className="font-mono font-bold text-slate-900 dark:text-white">
                                 {formatINR(dept.amount)} ({dept.percentage}%)

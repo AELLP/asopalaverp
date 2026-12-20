@@ -62,8 +62,10 @@ export const Sidebar: React.FC = () => {
   const { branches, selectedBranchId, setSelectedBranchId, getActiveBranch } = useBranchStore();
 
   const [isBranchDropdownOpen, setIsBranchDropdownOpen] = useState(false);
+  const [isMobileBranchOpen, setIsMobileBranchOpen] = useState(false);
   const [isProfilePopoverOpen, setIsProfilePopoverOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const mobileDropdownRef = useRef<HTMLDivElement | null>(null);
   const profilePopoverRef = useRef<HTMLDivElement | null>(null);
 
   // Lock background window scrolling when mobile drawer is open
@@ -80,6 +82,9 @@ export const Sidebar: React.FC = () => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setIsBranchDropdownOpen(false);
       }
+      if (mobileDropdownRef.current && !mobileDropdownRef.current.contains(e.target as Node)) {
+        setIsMobileBranchOpen(false);
+      }
       if (profilePopoverRef.current && !profilePopoverRef.current.contains(e.target as Node)) {
         setIsProfilePopoverOpen(false);
       }
@@ -87,6 +92,7 @@ export const Sidebar: React.FC = () => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         setIsBranchDropdownOpen(false);
+        setIsMobileBranchOpen(false);
         setIsProfilePopoverOpen(false);
       }
     }
@@ -222,6 +228,86 @@ export const Sidebar: React.FC = () => {
 
   const sessionRemainingText = getSessionTimeRemainingFormatted();
 
+  // Shared Supabase Studio showroom list used by desktop, collapsed flyout, and mobile drawer
+  const renderBranchOptions = (onSelectDone: () => void, isTouch = false) => (
+    <div className="max-h-64 overflow-y-auto p-1.5 space-y-0.5">
+      {canViewAll && (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedBranchId('ALL');
+              onSelectDone();
+            }}
+            className={cn(
+              'w-full flex items-center justify-between px-2.5 py-2 text-xs rounded-[6px] text-left transition-colors font-sans cursor-pointer',
+              isTouch && 'min-h-[44px]',
+              selectedBranchId === 'ALL'
+                ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] font-medium'
+                : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-[#222222]'
+            )}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-6 h-6 rounded-[4px] bg-emerald-500/10 text-emerald-600 dark:text-[#3ecf8e] flex items-center justify-center shrink-0">
+                <Store className="w-3.5 h-3.5" />
+              </div>
+              <div className="truncate">
+                <div className="font-medium text-slate-900 dark:text-[#ededed] tracking-tight truncate leading-tight">
+                  All Showrooms
+                </div>
+                <div className="text-[10px] text-slate-500 dark:text-[#a1a1a1] leading-tight">
+                  Combined View
+                </div>
+              </div>
+            </div>
+            {selectedBranchId === 'ALL' && (
+              <Check className="w-3.5 h-3.5 text-[#3ecf8e] shrink-0 stroke-[2.5]" />
+            )}
+          </button>
+          <div className="border-t border-slate-100 dark:border-[#262626] my-1" />
+        </>
+      )}
+
+      {allowedBranches.map((b) => {
+        const isSelected = b.branch_id === selectedBranchId;
+        return (
+          <button
+            key={b.branch_id}
+            type="button"
+            onClick={() => {
+              setSelectedBranchId(b.branch_id);
+              onSelectDone();
+            }}
+            className={cn(
+              'w-full flex items-center justify-between px-2.5 py-2 text-xs rounded-[6px] text-left transition-colors font-sans cursor-pointer',
+              isTouch && 'min-h-[44px]',
+              isSelected
+                ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] font-medium'
+                : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-[#222222]'
+            )}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-6 h-6 rounded-[4px] bg-emerald-500/10 text-emerald-600 dark:text-[#3ecf8e] flex items-center justify-center shrink-0">
+                <Store className="w-3.5 h-3.5" />
+              </div>
+              <div className="truncate">
+                <div className="font-medium text-slate-900 dark:text-[#ededed] tracking-tight truncate leading-tight">
+                  {b.branch_name}
+                </div>
+                <div className="text-[10px] font-mono text-slate-500 dark:text-[#a1a1a1] leading-tight">
+                  {b.branch_code} · Active Showroom
+                </div>
+              </div>
+            </div>
+            {isSelected && (
+              <Check className="w-3.5 h-3.5 text-[#3ecf8e] shrink-0 stroke-[2.5]" />
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   /* ========================================================================= */
   /* DESKTOP SIDEBAR CONTENT (lg: screens and above)                           */
   /* ========================================================================= */
@@ -282,81 +368,8 @@ export const Sidebar: React.FC = () => {
 
             {/* Branch Switcher Popup */}
             {isBranchDropdownOpen && isBranchSwitcherEnabled && (
-              <div className="absolute left-0 top-full w-[272px] z-50 bg-white dark:bg-[#181818] border border-slate-200 dark:border-[#2a2a2a] shadow-2xl overflow-hidden py-1 text-xs font-sans rounded-b-[8px]">
-                <div className="max-h-64 overflow-y-auto p-1.5 space-y-0.5">
-                  {canViewAll && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedBranchId('ALL');
-                          setIsBranchDropdownOpen(false);
-                        }}
-                        className={cn(
-                          'w-full flex items-center justify-between px-2.5 py-2 text-xs rounded-[6px] text-left transition-colors font-sans cursor-pointer',
-                          selectedBranchId === 'ALL'
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] font-medium'
-                            : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-[#222222]'
-                        )}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-6 h-6 rounded-[4px] bg-emerald-500/10 text-emerald-600 dark:text-[#3ecf8e] flex items-center justify-center shrink-0">
-                            <Store className="w-3.5 h-3.5" />
-                          </div>
-                          <div className="truncate">
-                            <div className="font-medium text-slate-900 dark:text-[#ededed] tracking-tight truncate leading-tight">
-                              All Showrooms
-                            </div>
-                            <div className="text-[10px] text-slate-500 dark:text-[#a1a1a1] leading-tight">
-                              Combined View
-                            </div>
-                          </div>
-                        </div>
-                        {selectedBranchId === 'ALL' && (
-                          <Check className="w-3.5 h-3.5 text-[#3ecf8e] shrink-0 stroke-[2.5]" />
-                        )}
-                      </button>
-                      <div className="border-t border-slate-100 dark:border-[#262626] my-1" />
-                    </>
-                  )}
-
-                  {allowedBranches.map((b) => {
-                    const isSelected = b.branch_id === selectedBranchId;
-                    return (
-                      <button
-                        key={b.branch_id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedBranchId(b.branch_id);
-                          setIsBranchDropdownOpen(false);
-                        }}
-                        className={cn(
-                          'w-full flex items-center justify-between px-2.5 py-2 text-xs rounded-[6px] text-left transition-colors font-sans cursor-pointer',
-                          isSelected
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] font-medium'
-                            : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-[#222222]'
-                        )}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-6 h-6 rounded-[4px] bg-emerald-500/10 text-emerald-600 dark:text-[#3ecf8e] flex items-center justify-center shrink-0">
-                            <Store className="w-3.5 h-3.5" />
-                          </div>
-                          <div className="truncate">
-                            <div className="font-medium text-slate-900 dark:text-[#ededed] tracking-tight truncate leading-tight">
-                              {b.branch_name}
-                            </div>
-                            <div className="text-[10px] text-slate-500 dark:text-[#a1a1a1] leading-tight">
-                              {b.branch_code} · Active Showroom
-                            </div>
-                          </div>
-                        </div>
-                        {isSelected && (
-                          <Check className="w-3.5 h-3.5 text-[#3ecf8e] shrink-0 stroke-[2.5]" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="absolute left-0 top-full w-[272px] z-50 bg-white dark:bg-[#1f1f1f] border border-slate-200 dark:border-[#2e2e2e] shadow-2xl overflow-hidden py-1 text-xs font-sans rounded-b-[8px]">
+                {renderBranchOptions(() => setIsBranchDropdownOpen(false))}
               </div>
             )}
           </div>
@@ -370,7 +383,7 @@ export const Sidebar: React.FC = () => {
                 }
               }}
               disabled={!isBranchSwitcherEnabled}
-              className="w-8 h-8 rounded-[6px] bg-[#3ecf8e] text-[#171717] flex items-center justify-center font-bold text-xs font-mono tracking-tight mx-auto cursor-pointer shadow-xs hover:opacity-90 transition-opacity"
+              className="w-8 h-8 rounded-[6px] bg-[#3ecf8e] text-[#171717] flex items-center justify-center font-medium text-xs font-mono tracking-tight mx-auto cursor-pointer shadow-xs hover:opacity-90 transition-opacity"
               title={`Active Showroom: ${currentTitle} (${currentBadgeCode})`}
             >
               {currentBadgeCode}
@@ -378,81 +391,8 @@ export const Sidebar: React.FC = () => {
 
             {/* Collapsed Flyout Dropdown */}
             {isBranchDropdownOpen && isBranchSwitcherEnabled && (
-              <div className="absolute left-[calc(100%+4px)] top-1 w-64 z-50 rounded-[8px] bg-white dark:bg-[#181818] border border-slate-200 dark:border-[#2a2a2a] shadow-2xl overflow-hidden py-1 text-xs font-sans animate-in fade-in zoom-in-95 duration-100">
-                <div className="max-h-64 overflow-y-auto p-1.5 space-y-0.5">
-                  {canViewAll && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedBranchId('ALL');
-                          setIsBranchDropdownOpen(false);
-                        }}
-                        className={cn(
-                          'w-full flex items-center justify-between px-2 py-1.5 text-xs rounded-[6px] text-left transition-colors font-sans cursor-pointer',
-                          selectedBranchId === 'ALL'
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] font-medium'
-                            : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-[#222222]'
-                        )}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <div className="w-6 h-6 rounded-[4px] bg-emerald-500/10 text-emerald-600 dark:text-[#3ecf8e] flex items-center justify-center shrink-0">
-                            <Store className="w-3.5 h-3.5" />
-                          </div>
-                          <div className="truncate">
-                            <div className="font-medium text-slate-900 dark:text-[#ededed] tracking-tight truncate leading-tight">
-                              All Showrooms
-                            </div>
-                            <div className="text-[10px] text-slate-500 dark:text-[#a1a1a1] leading-tight">
-                              Combined View
-                            </div>
-                          </div>
-                        </div>
-                        {selectedBranchId === 'ALL' && (
-                          <Check className="w-3.5 h-3.5 text-[#3ecf8e] shrink-0 stroke-[2.5]" />
-                        )}
-                      </button>
-                      <div className="border-t border-slate-100 dark:border-[#262626] my-1" />
-                    </>
-                  )}
-
-                  {allowedBranches.map((b) => {
-                    const isSelected = b.branch_id === selectedBranchId;
-                    return (
-                      <button
-                        key={b.branch_id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedBranchId(b.branch_id);
-                          setIsBranchDropdownOpen(false);
-                        }}
-                        className={cn(
-                          'w-full flex items-center justify-between px-2 py-1.5 text-xs rounded-[6px] text-left transition-colors font-sans cursor-pointer',
-                          isSelected
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-[#3ecf8e] font-medium'
-                            : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-[#222222]'
-                        )}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <div className="w-6 h-6 rounded-[4px] bg-emerald-500/10 text-emerald-600 dark:text-[#3ecf8e] flex items-center justify-center shrink-0">
-                            <Store className="w-3.5 h-3.5" />
-                          </div>
-                          <div className="truncate">
-                            <div className="font-medium text-slate-900 dark:text-[#ededed] tracking-tight truncate leading-tight">
-                              {b.branch_name}
-                            </div>
-                            <div className="text-[10px] text-slate-500 dark:text-[#a1a1a1] leading-tight">
-                              {b.branch_code} · Active Showroom
-                            </div>
-                          </div>
-                        </div>
-                        {isSelected && (
-                          <Check className="w-3.5 h-3.5 text-[#3ecf8e] shrink-0 stroke-[2.5]" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="absolute left-[calc(100%+4px)] top-1 w-64 z-50 rounded-[8px] bg-white dark:bg-[#1f1f1f] border border-slate-200 dark:border-[#2e2e2e] shadow-2xl overflow-hidden py-1 text-xs font-sans animate-in fade-in zoom-in-95 duration-100">
+                {renderBranchOptions(() => setIsBranchDropdownOpen(false))}
               </div>
             )}
           </div>
@@ -806,47 +746,68 @@ export const Sidebar: React.FC = () => {
             </div>
           </div>
 
-          {/* Close Button */}
+          {/* Close Button (44px Fitts target) */}
           <button
             type="button"
             onClick={() => {
+              setIsMobileBranchOpen(false);
               setMobileSidebarOpen(false);
             }}
             aria-label="Close navigation menu"
-            className="w-10 h-10 rounded-[6px] bg-slate-100 dark:bg-[#222222] hover:bg-slate-200 dark:hover:bg-[#2c2c2c] text-slate-700 dark:text-zinc-200 flex items-center justify-center transition-colors cursor-pointer border border-slate-200/80 dark:border-[#2e2e2e]"
+            className="w-11 h-11 rounded-[6px] bg-slate-100 dark:bg-[#202020] hover:bg-slate-200 dark:hover:bg-[#282828] text-slate-700 dark:text-zinc-200 flex items-center justify-center transition-colors cursor-pointer border border-slate-200/80 dark:border-[#2e2e2e]"
           >
             <X className="w-4 h-4 stroke-[2]" />
           </button>
         </div>
 
-        {/* Mobile Showroom Switcher */}
+        {/* Mobile Showroom Switcher (Supabase Studio Floating Overlay — zero native <select>) */}
         {isBranchSwitcherEnabled && (
-          <div className="px-3 py-2.5 border-b border-slate-200/80 dark:border-[#242424] bg-white dark:bg-[#141414] shrink-0">
-            <label
-              htmlFor="mobile-branch-switcher"
-              className="block text-[10px] font-mono uppercase tracking-wider text-slate-400 dark:text-[#707070] mb-1"
-            >
+          <div ref={mobileDropdownRef} className="relative px-3 py-2.5 border-b border-slate-200/80 dark:border-[#242424] bg-white dark:bg-[#141414] shrink-0">
+            <span className="block text-[10px] font-mono uppercase tracking-wider text-slate-400 dark:text-[#707070] mb-1.5">
               Active Showroom
-            </label>
-            <div className="relative">
-              <select
-                id="mobile-branch-switcher"
-                value={selectedBranchId}
-                onChange={(e) => {
-                  setSelectedBranchId(e.target.value);
+            </span>
+            <button
+              type="button"
+              aria-expanded={isMobileBranchOpen}
+              aria-haspopup="listbox"
+              aria-label={`Switch showroom (${currentTitle})`}
+              onClick={() => setIsMobileBranchOpen((prev) => !prev)}
+              className={cn(
+                'w-full min-h-[44px] px-3 py-2 rounded-[6px] border flex items-center justify-between gap-2 transition-colors text-left cursor-pointer',
+                isMobileBranchOpen
+                  ? 'bg-slate-50 dark:bg-[#202020] border-[#3ecf8e]/60'
+                  : 'bg-slate-50 dark:bg-[#1a1a1a] border-slate-200 dark:border-[#2e2e2e] hover:border-slate-300 dark:hover:border-[#383838]'
+              )}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-6 h-6 rounded-[4px] bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-[#3ecf8e] flex items-center justify-center shrink-0">
+                  <Store className="w-3.5 h-3.5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-900 dark:text-[#ededed] truncate leading-tight">
+                    {currentTitle}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500 dark:text-[#8e8e8e] truncate leading-tight mt-0.5">
+                    {currentBadgeCode} · {currentSubtitle}
+                  </div>
+                </div>
+              </div>
+              <ChevronsUpDown
+                className={cn(
+                  'w-3.5 h-3.5 text-slate-400 dark:text-[#888888] shrink-0 transition-transform duration-150',
+                  isMobileBranchOpen && 'rotate-180 text-[#3ecf8e]'
+                )}
+              />
+            </button>
+
+            {isMobileBranchOpen && (
+              <div className="absolute left-3 right-3 top-[calc(100%-2px)] z-50 rounded-[8px] bg-white dark:bg-[#1f1f1f] border border-slate-200 dark:border-[#2e2e2e] shadow-2xl overflow-hidden py-1 text-xs font-sans animate-in fade-in zoom-in-95 duration-100">
+                {renderBranchOptions(() => {
+                  setIsMobileBranchOpen(false);
                   setMobileSidebarOpen(false);
-                }}
-                className="w-full h-10 pl-3 pr-8 rounded-[6px] border border-slate-200 dark:border-[#2e2e2e] bg-slate-50 dark:bg-[#1a1a1a] text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:border-[#3ecf8e] appearance-none cursor-pointer"
-              >
-                {canViewAll && <option value="ALL">All Showrooms (Consolidated)</option>}
-                {allowedBranches.map((b) => (
-                  <option key={b.branch_id} value={b.branch_id}>
-                    {b.branch_name} ({b.branch_code})
-                  </option>
-                ))}
-              </select>
-              <ChevronsUpDown className="w-3.5 h-3.5 text-slate-400 dark:text-[#888888] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
+                }, true)}
+              </div>
+            )}
           </div>
         )}
 
@@ -878,9 +839,9 @@ export const Sidebar: React.FC = () => {
                           setMobileSidebarOpen(false);
                         }}
                         className={cn(
-                          'w-full min-h-[42px] flex items-center justify-between px-3 py-2.5 rounded-[6px] text-xs transition-colors font-sans cursor-pointer',
+                          'w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 rounded-[6px] text-xs transition-colors font-sans cursor-pointer',
                           isActive
-                            ? 'bg-emerald-500/10 text-emerald-800 dark:text-[#3ecf8e] font-semibold border border-emerald-500/20 shadow-2xs'
+                            ? 'bg-emerald-500/10 text-emerald-800 dark:text-[#3ecf8e] font-medium border border-emerald-500/20 shadow-2xs'
                             : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-[#202020]'
                         )}
                       >
@@ -936,7 +897,7 @@ export const Sidebar: React.FC = () => {
             </span>
           </button>
 
-          {/* Full Action Buttons (Lock Screen & Sign Out) */}
+          {/* Full Action Buttons (Lock Screen & Sign Out - 44px Fitts targets) */}
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -944,7 +905,7 @@ export const Sidebar: React.FC = () => {
                 setMobileSidebarOpen(false);
                 lockScreen();
               }}
-              className="h-10 px-3 rounded-[6px] bg-white dark:bg-[#1a1a1a] hover:bg-amber-50 dark:hover:bg-amber-950/20 text-slate-700 dark:text-zinc-200 hover:text-amber-600 dark:hover:text-amber-400 border border-slate-200/80 dark:border-[#2a2a2a] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
+              className="h-11 px-3 rounded-[6px] bg-white dark:bg-[#1a1a1a] hover:bg-amber-50 dark:hover:bg-amber-950/20 text-slate-700 dark:text-zinc-200 hover:text-amber-600 dark:hover:text-amber-400 border border-slate-200/80 dark:border-[#2a2a2a] text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
             >
               <Lock className="w-3.5 h-3.5" />
               <span>Lock Screen</span>
@@ -956,7 +917,7 @@ export const Sidebar: React.FC = () => {
                 setMobileSidebarOpen(false);
                 logout();
               }}
-              className="h-10 px-3 rounded-[6px] bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/25 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
+              className="h-11 px-3 rounded-[6px] bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/25 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span>Sign Out</span>
@@ -970,7 +931,7 @@ export const Sidebar: React.FC = () => {
               onClick={() => {
                 toggleTheme();
               }}
-              className="h-10 rounded-[6px] bg-white dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222222] border border-slate-200/80 dark:border-[#2a2a2a] text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              className="h-11 rounded-[6px] bg-white dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222222] border border-slate-200/80 dark:border-[#2a2a2a] text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               {theme === 'light' ? (
                 <>
@@ -991,7 +952,7 @@ export const Sidebar: React.FC = () => {
                 setMobileSidebarOpen(false);
                 setShortcutsModalOpen(true);
               }}
-              className="h-10 rounded-[6px] bg-white dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222222] border border-slate-200/80 dark:border-[#2a2a2a] text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              className="h-11 rounded-[6px] bg-white dark:bg-[#1a1a1a] hover:bg-slate-100 dark:hover:bg-[#222222] border border-slate-200/80 dark:border-[#2a2a2a] text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
             >
               <Keyboard className="w-3.5 h-3.5" />
               <span>Shortcuts</span>

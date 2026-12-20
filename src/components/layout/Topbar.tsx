@@ -214,7 +214,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
             type="button"
             onClick={toggleMobileSidebar}
             aria-label="Open navigation sidebar"
-            className="lg:hidden flex items-center justify-center w-10 h-10 rounded-[6px] text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-[#1c1c1c] border border-transparent hover:border-slate-200 dark:hover:border-[#282828] transition-colors cursor-pointer shrink-0"
+            className="lg:hidden flex items-center justify-center w-11 h-11 rounded-[6px] text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-[#1c1c1c] border border-transparent hover:border-slate-200 dark:hover:border-[#282828] transition-colors cursor-pointer shrink-0"
             title="Open Navigation"
           >
             <Menu className="w-5 h-5 stroke-[2]" />
@@ -241,7 +241,7 @@ export const Topbar: React.FC<TopbarProps> = ({ onOpenKeyboardHelp }) => {
             type="button"
             onClick={() => setSearchOpen(true)}
             aria-label="Search"
-            className="lg:hidden flex items-center justify-center w-10 h-10 rounded-[6px] border border-slate-200/80 dark:border-[#242424] hover:border-slate-300 dark:hover:border-[#2e2e2e] bg-slate-50/50 dark:bg-[#181818] hover:bg-slate-100 dark:hover:bg-[#202020] text-slate-600 dark:text-[#a1a1a1] transition-colors cursor-pointer shadow-2xs shrink-0"
+            className="lg:hidden flex items-center justify-center w-11 h-11 rounded-[6px] border border-slate-200/80 dark:border-[#242424] hover:border-slate-300 dark:hover:border-[#2e2e2e] bg-slate-50/50 dark:bg-[#181818] hover:bg-slate-100 dark:hover:bg-[#202020] text-slate-600 dark:text-[#a1a1a1] transition-colors cursor-pointer shadow-2xs shrink-0"
             title="Search"
           >
             <Search className="w-4 h-4 stroke-[1.8]" />

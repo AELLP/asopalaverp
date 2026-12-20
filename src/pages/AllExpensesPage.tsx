@@ -8,6 +8,7 @@ import { useVouchers } from '@/hooks/useVouchers';
 import { sumINR } from '@/lib/moneyMath';
 import { VoucherTable } from '@/components/vouchers/VoucherTable';
 import { DateRange } from '@/components/ui/DateRangePicker';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { formatINR, formatCompactINR, normalizeDateToYMD, cn, triggerHaptic } from '@/lib/utils';
 import { showToast } from '@/components/ui/ToastContainer';
 import {  Plus,
@@ -163,24 +164,29 @@ export const AllExpensesPage: React.FC = () => {
       <div className="px-4 lg:px-6 py-4 space-y-4 flex-1 w-full">
         {/* Active Showroom Floor */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-500 dark:text-[#8E8E93]">
-          <div className="flex flex-wrap items-center gap-2">
-            <span>Showroom:</span>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <span className="shrink-0">Showroom:</span>
             {canSwitchBranch ? (
-              <select
-                aria-label="Select Showroom"
-                value={selectedBranchId}
-                onChange={(e) => setSelectedBranchId(e.target.value)}
-                className="h-9 sm:h-7 px-2.5 rounded-[6px] bg-white dark:bg-[#202024] text-slate-900 dark:text-white border border-slate-200 dark:border-[#2e2e32] font-semibold text-xs sm:text-[11px] focus:outline-none focus:border-[#3ecf8e] cursor-pointer"
-              >
-                {canViewAllBranches && <option value="ALL">All Showrooms (ALL)</option>}
-                {allowedBranches.map((b) => (
-                  <option key={b.branch_id} value={b.branch_id}>
-                    {b.branch_name} ({b.branch_code})
-                  </option>
-                ))}
-              </select>
+              <div className="flex-1 sm:w-72 min-w-[220px]">
+                <SearchableSelect
+                  size="sm"
+                  value={selectedBranchId}
+                  onChange={setSelectedBranchId}
+                  options={[
+                    ...(canViewAllBranches
+                      ? [{ value: 'ALL', label: 'ALL', sublabel: 'All Showrooms (Combined)' }]
+                      : []),
+                    ...allowedBranches.map((b) => ({
+                      value: b.branch_id,
+                      label: b.branch_code,
+                      sublabel: b.branch_name.replace(/^Asopalav\s*-\s*/i, ''),
+                    })),
+                  ]}
+                  placeholder="Select showroom..."
+                />
+              </div>
             ) : (
-              <span className="px-2 py-0.5 rounded-[4px] bg-white dark:bg-[#202024] text-slate-900 dark:text-white border border-slate-200 dark:border-[#2e2e32] font-semibold text-[11px]">
+              <span className="px-2 py-0.5 rounded-[4px] bg-white dark:bg-[#202024] text-slate-900 dark:text-white border border-slate-200 dark:border-[#2e2e32] font-medium text-[11px]">
                 {showroomTitle} ({showroomCode})
               </span>
             )}
