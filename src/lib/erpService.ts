@@ -3333,36 +3333,9 @@ class ERPService {
     } catch {}
 
     const shouldRefundWallet = verifiedStatus === 'Approved' && (isTodayVoucher || cashReturnedToDrawer);
-    // 1. ZERO-PHANTOM-CASH RULE: Refund wallet only if today or cash was returned to drawer
-    if (shouldRefundWallet) {
-      const currentWallet = await this.getBranchWallet(voucher.branch_id, true);
-      let newBalance = 0;
-      if (voucher.payment_method === 'Physical_Cash') {
-        currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) + toPaise(voucher.total_amount));
-        newBalance = currentWallet.cash_balance;
-      } else {
-        currentWallet.upi_balance = fromPaise(toPaise(currentWallet.upi_balance) + toPaise(voucher.total_amount));
-        newBalance = currentWallet.upi_balance;
-      }
-      await this.updateBranchWallet(currentWallet);
-
-      await this.appendLedgerEntry({
-        branch_id: voucher.branch_id,
-        branch_code: voucher.branch_code,
-        wallet_type: voucher.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI',
-        transaction_type: 'Adjustment',
-        reference_number: `PURGE-${voucher.voucher_number}`,
-        debit_amount: 0,
-        credit_amount: voucher.total_amount,
-        running_balance: newBalance,
-        remarks: isTodayVoucher ? `SUPERADMIN PURGE: ${reason}` : `PAST-DAY PURGE REFUND (PHYSICAL CASH RETURNED): ${reason}`,
-        cashier_name: userName,
-      });
-    }
-
     const archivedReason = reason.startsWith('REVERSED:') ? reason : `REVERSED: ${reason}`;
 
-    // 2. Audit Rule: Archive in DB with status='Voided' so Admin can review, restore, or permanently purge
+    // 1. Audit Rule FIRST: Archive in DB with status='Voided' before touching wallet so failed updates never leave phantom refunds
     try {
       const { error } = await supabase
         .from('expense_vouchers')
@@ -3390,6 +3363,33 @@ class ERPService {
         matchField: 'voucher_number',
         matchValue: voucher.voucher_number,
         description: `Reverse voucher ${voucher.voucher_number}`,
+      });
+    }
+
+    // 2. ZERO-PHANTOM-CASH RULE: Refund wallet only after status archive succeeds (today or cash returned to drawer)
+    if (shouldRefundWallet) {
+      const currentWallet = await this.getBranchWallet(voucher.branch_id, true);
+      let newBalance = 0;
+      if (voucher.payment_method === 'Physical_Cash') {
+        currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) + toPaise(voucher.total_amount));
+        newBalance = currentWallet.cash_balance;
+      } else {
+        currentWallet.upi_balance = fromPaise(toPaise(currentWallet.upi_balance) + toPaise(voucher.total_amount));
+        newBalance = currentWallet.upi_balance;
+      }
+      await this.updateBranchWallet(currentWallet);
+
+      await this.appendLedgerEntry({
+        branch_id: voucher.branch_id,
+        branch_code: voucher.branch_code,
+        wallet_type: voucher.payment_method === 'Physical_Cash' ? 'Cash' : 'UPI',
+        transaction_type: 'Adjustment',
+        reference_number: `PURGE-${voucher.voucher_number}`,
+        debit_amount: 0,
+        credit_amount: voucher.total_amount,
+        running_balance: newBalance,
+        remarks: isTodayVoucher ? `SUPERADMIN PURGE: ${reason}` : `PAST-DAY PURGE REFUND (PHYSICAL CASH RETURNED): ${reason}`,
+        cashier_name: userName,
       });
     }
 
@@ -3463,23 +3463,36 @@ class ERPService {
       throw new Error(`Voucher #${voucher.voucher_number} is already active (${liveVoucher.status}).`);
     }
 
-    // Check if the previous void/delete had refunded the wallet via VOID- or PURGE- ledger adjustment
+    // Check if the LATEST void/delete/restore cycle refunded the wallet (prevents double-deducting on repeated Void <-> Restore)
     let hadWalletRefund = false;
+    const voidRef = `VOID-${voucher.voucher_number}`;
+    const purgeRef = `PURGE-${voucher.voucher_number}`;
+    const restoreRef = `RESTORE-${voucher.voucher_number}`;
     try {
-      const { data: refundLogs } = await supabase
+      const { data: cycleLogs } = await supabase
         .from('wallet_ledger')
-        .select('id, reference_number, credit_amount')
-        .in('reference_number', [`VOID-${voucher.voucher_number}`, `PURGE-${voucher.voucher_number}`])
-        .gt('credit_amount', 0)
+        .select('id, reference_number, credit_amount, created_at')
+        .in('reference_number', [voidRef, purgeRef, restoreRef])
+        .order('created_at', { ascending: false })
         .limit(1);
-      hadWalletRefund = Boolean(refundLogs && refundLogs.length > 0);
+      const latest = cycleLogs?.[0];
+      hadWalletRefund = Boolean(
+        latest &&
+        (latest.reference_number === voidRef || latest.reference_number === purgeRef) &&
+        Number(latest.credit_amount) > 0
+      );
     } catch {
       const localLedger = await this.getWalletLedger(voucher.branch_id);
-      hadWalletRefund = localLedger.some(
+      const latestLocal = localLedger.find(
         (l) =>
-          (l.reference_number === `VOID-${voucher.voucher_number}` ||
-            l.reference_number === `PURGE-${voucher.voucher_number}`) &&
-          Number(l.credit_amount) > 0
+          l.reference_number === voidRef ||
+          l.reference_number === purgeRef ||
+          l.reference_number === restoreRef
+      );
+      hadWalletRefund = Boolean(
+        latestLocal &&
+        (latestLocal.reference_number === voidRef || latestLocal.reference_number === purgeRef) &&
+        Number(latestLocal.credit_amount) > 0
       );
     }
 
@@ -3494,7 +3507,7 @@ class ERPService {
             `Cannot restore: Cash drawer has ₹${currentWallet.cash_balance.toLocaleString('en-IN')}, but restoring this bill deducts ₹${voucher.total_amount.toLocaleString('en-IN')}.`
           );
         }
-        currentWallet.cash_balance -= voucher.total_amount;
+        currentWallet.cash_balance = fromPaise(toPaise(currentWallet.cash_balance) - toPaise(voucher.total_amount));
         newBalance = currentWallet.cash_balance;
       } else {
         if (currentWallet.upi_balance < voucher.total_amount && !allowNegative) {
@@ -3502,7 +3515,7 @@ class ERPService {
             `Cannot restore: UPI wallet has ₹${currentWallet.upi_balance.toLocaleString('en-IN')}, but restoring this bill deducts ₹${voucher.total_amount.toLocaleString('en-IN')}.`
           );
         }
-        currentWallet.upi_balance -= voucher.total_amount;
+        currentWallet.upi_balance = fromPaise(toPaise(currentWallet.upi_balance) - toPaise(voucher.total_amount));
         newBalance = currentWallet.upi_balance;
       }
 
